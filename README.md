@@ -101,7 +101,7 @@ API keys are never printed in stdout, stderr, errors, or `doctor` output.
 ## Local Audio Playback
 
 - **macOS:** Uses built-in **CoreAudio** (`AudioToolbox.framework` `AudioQueue`) for zero-dependency low-latency PCM streaming, falling back to `ffplay` or `sox` (`play`). Non-PCM formats (`mp3`, `wav`, etc.) stream via `ffplay`/`sox` or play via built-in `afplay`.
-- **Linux:** Auto-detects standard streaming players in order: `pw-play` (PipeWire), `paplay` (PulseAudio), `aplay` (ALSA), `ffplay` (FFmpeg), and `play` (SoX).
+- **Linux:** For default PCM playback, auto-detects standard streaming players in order: `pw-play` (PipeWire), `paplay` (PulseAudio), `aplay` (ALSA), `ffplay` (FFmpeg), and `play` (SoX). Non-PCM formats prefer `ffplay`/`sox`, then `pw-play`/`paplay`.
 - Use `--output PATH` on headless machines without an audio device.
 
 ## Output and Exit Codes
@@ -126,4 +126,4 @@ uv pip install --python .venv/bin/python -r requirements-dev.txt -e .
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).

@@ -157,9 +157,7 @@ def test_say_long_error_detail_straddling_secret_is_redacted(
     bad_key = "wrong-secret-key-xyz"
     message = "x" * 160 + f"Authorization: Bearer {bad_key}"
     fake_tts.state.speech_status = 401
-    fake_tts.state.speech_error_body = json.dumps(
-        {"error": {"message": message}}
-    ).encode("utf-8")
+    fake_tts.state.speech_error_body = json.dumps({"error": {"message": message}}).encode("utf-8")
     sink = RecordingSink()
     code, doc, raw = invoke_cli(
         ["say", "--endpoint", fake_tts.url, "--api-key", bad_key, "Hello"],
@@ -206,9 +204,7 @@ def test_say_incomplete_error_body_does_not_leak_secret_prefix(
 ) -> None:
     bad_key = "wrong-secret-key-xyz"
     payload = (
-        b'{"error": {"message": "Authorization: Bearer '
-        + bad_key[:12].encode("utf-8")
-        + b'"}}'
+        b'{"error": {"message": "Authorization: Bearer ' + bad_key[:12].encode("utf-8") + b'"}}'
     )
     assert len(payload) < 4096
     fake_tts.state.speech_status = 401
@@ -303,9 +299,7 @@ def test_say_complete_fixed_length_response_succeeds(
     assert b"".join(sink.chunks) == payload
 
 
-def test_say_truncated_fixed_length_response_fails(
-    fake_tts: FakeTTSServer, tmp_path: Path
-) -> None:
+def test_say_truncated_fixed_length_response_fails(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
     payload = b"\x10\x20" * 64
     fake_tts.state.chunks = [payload]
     fake_tts.state.speech_content_length = len(payload) + 500

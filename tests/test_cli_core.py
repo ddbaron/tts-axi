@@ -65,9 +65,7 @@ def test_bare_home_reports_endpoint_base_path(tmp_path: Path) -> None:
     assert doc["endpoint"] == "https://proxy.example.com/tts"
 
 
-def test_bare_home_not_ready_for_unavailable_configured_player(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_bare_home_not_ready_for_unavailable_configured_player(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "tts_axi.player.detect_available_players",
         lambda **_kwargs: ["coreaudio"],

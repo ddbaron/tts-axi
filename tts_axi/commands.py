@@ -469,9 +469,7 @@ def handle_doctor(
                     f"or set {API_KEY_ENV} (or {OPENAI_API_KEY_ENV} for api.openai.com)."
                 )
             else:
-                help_lines.append(
-                    f"Verify your TTS service at {cfg.endpoint.base_url} is running."
-                )
+                help_lines.append(f"Verify your TTS service at {cfg.endpoint.base_url} is running.")
 
     if not help_lines:
         help_lines.append(f'{PROG} say "Doctor check complete"')

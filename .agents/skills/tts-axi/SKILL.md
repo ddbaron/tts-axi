@@ -35,6 +35,6 @@ tts-axi say --output summary.mp3 "Saved for later playback."
 
 ## Output and errors
 
-Normal output is one TOON document on stdout including `ttfa_ms` and `total_ms`. Bare `--version`, `-v`, and `-V` print a single version line.
+All command output is one TOON document on stdout; `say` includes `ttfa_ms` and `total_ms`. Bare `--version`, `-v`, and `-V` print a single version line.
 
 Exit codes: `0` success, `1` configuration/network/server/playback failure, `2` invalid command usage or empty input. Errors contain an `error` message and a `help` array of corrective commands on stdout. API keys are always redacted.

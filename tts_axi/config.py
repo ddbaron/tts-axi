@@ -76,9 +76,7 @@ def display_path(path: Path, home: Path | None = None) -> str:
     return resolved
 
 
-def validate_endpoint_url(
-    raw: str, source: str, *, source_kind: str | None = None
-) -> Endpoint:
+def validate_endpoint_url(raw: str, source: str, *, source_kind: str | None = None) -> Endpoint:
     """Validate and normalize an OpenAI-compatible TTS endpoint URL."""
     url = raw.strip()
     if not url or _has_whitespace_or_controls(url) or "?" in url or "#" in url:
@@ -312,9 +310,7 @@ def resolve_config(
     elif environ.get(ENDPOINT_ENV, "").strip():
         endpoint = validate_endpoint_url(environ[ENDPOINT_ENV], ENDPOINT_ENV, source_kind="env")
     elif file_data.get("endpoint", "").strip():
-        endpoint = validate_endpoint_url(
-            file_data["endpoint"], "config file", source_kind="config"
-        )
+        endpoint = validate_endpoint_url(file_data["endpoint"], "config file", source_kind="config")
 
     # Voice
     if flag_voice is not None:
