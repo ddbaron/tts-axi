@@ -54,6 +54,17 @@ def test_bare_home_unconfigured(tmp_path: Path) -> None:
     assert doc["help"]
 
 
+def test_bare_home_reports_endpoint_base_path(tmp_path: Path) -> None:
+    code, doc, _ = invoke_cli(
+        [],
+        env={"TTS_AXI_ENDPOINT": "https://proxy.example.com/tts"},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["endpoint"] == "https://proxy.example.com/tts"
+
+
 def test_bare_home_not_ready_for_unavailable_configured_player(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -165,7 +165,7 @@ def handle_home(
 
     doc: dict[str, object] = {
         "ready": ready,
-        "endpoint": cfg.endpoint.origin if cfg.endpoint else None,
+        "endpoint": cfg.endpoint.base_url if cfg.endpoint else None,
         "voice": cfg.voice,
         "model": cfg.model,
         "api_key_configured": cfg.api_key is not None,
