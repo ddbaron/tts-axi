@@ -43,8 +43,8 @@ from .contracts import (
 _ALLOWED_CONFIG_KEYS = frozenset(
     {"endpoint", "voice", "model", "api_key", "player", "mic_courtesy", "mic_quiet_gap"}
 )
-_TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
-_FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
+_TRUE_TOKENS = frozenset({"true"})
+_FALSE_TOKENS = frozenset({"false"})
 _OPENAI_HOST = "api.openai.com"
 _SOURCE_KINDS = {
     "--endpoint": "flag",
@@ -191,7 +191,7 @@ def validate_mic_courtesy(raw: str, source: str) -> bool:
     err_fn = usage_error if source.startswith("--") else failure
     raise err_fn(
         f"Invalid mic courtesy value from {source}: {raw.strip() or raw}.",
-        "Use true/false (or 1/0, yes/no, on/off).",
+        "Use true or false.",
     )
 
 

@@ -43,6 +43,8 @@ class FakeTTSState:
     required_bearer: str | None = None
     chunk_gate: threading.Event | None = None
     chunk_gate_wait_succeeded: bool | None = None
+    speech_request_received: threading.Event | None = None
+    speech_first_chunk_gate: threading.Event | None = None
     requests: list[RecordedRequest] = field(default_factory=list)
 
 
@@ -131,6 +133,11 @@ class FakeTTSServer:
                     if stalling:
                         time.sleep(outer.state.speech_error_stall_seconds)
                     return
+
+                if outer.state.speech_request_received is not None:
+                    outer.state.speech_request_received.set()
+                if outer.state.speech_first_chunk_gate is not None:
+                    outer.state.speech_first_chunk_gate.wait(timeout=5.0)
 
                 if outer.state.speech_content_length is not None:
                     payload = b"".join(outer.state.chunks)

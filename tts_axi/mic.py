@@ -208,55 +208,43 @@ def default_mic_probe() -> CoreAudioMicProbe:
     return CoreAudioMicProbe()
 
 
-def wait_for_quiet_gap(
-    probe: Callable[[], bool | None],
-    *,
-    quiet_gap: float,
-    poll_interval: float = MIC_POLL_INTERVAL_SECONDS,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-    max_consecutive_unknowns: int = 3,
-) -> int:
-    """Wait until input capture is continuously idle for ``quiet_gap`` seconds.
+class QuietGapState:
+    """Tracks quiet-gap progress from ordered probe observations."""
 
-    Returns milliseconds spent waiting (0 when the initial observation is clear
-    or unknown under fail-open policy).
-    """
-    initial = probe()
-    if initial is False or initial is None:
-        return 0
+    def __init__(self, *, max_consecutive_unknowns: int = 3) -> None:
+        self._max_consecutive_unknowns = max_consecutive_unknowns
+        self._activity_seen = False
+        self._idle_since: float | None = None
+        self._unknown_streak = 0
 
-    wait_start = clock()
-    idle_since: float | None = None
-    consecutive_unknowns = 0
-
-    while True:
-        sleep(poll_interval)
-        now = clock()
-        state = probe()
+    def observe(self, state: bool | None, now: float) -> None:
         if state is True:
-            idle_since = None
-            consecutive_unknowns = 0
-            continue
+            self._activity_seen = True
+            self._idle_since = None
+            self._unknown_streak = 0
+            return
         if state is False:
-            consecutive_unknowns = 0
-            if quiet_gap <= 0:
-                return max(0, int(round((now - wait_start) * 1000)))
-            if idle_since is None:
-                idle_since = now
-            elif now - idle_since >= quiet_gap:
-                return max(0, int(round((now - wait_start) * 1000)))
-            continue
-        # Unknown observation during wait/gap: never count it as quiet-gap progress,
-        # and fail open if unknowns persist so playback is never wedged.
-        idle_since = None
-        consecutive_unknowns += 1
-        if consecutive_unknowns >= max_consecutive_unknowns:
-            return max(0, int(round((now - wait_start) * 1000)))
+            self._unknown_streak = 0
+            if self._activity_seen and self._idle_since is None:
+                self._idle_since = now
+            return
+        self._unknown_streak += 1
+        self._idle_since = None
+
+    def is_ready(self, now: float, quiet_gap: float) -> bool:
+        if not self._activity_seen:
+            return True
+        if self._unknown_streak >= self._max_consecutive_unknowns:
+            return True
+        if self._idle_since is None:
+            return False
+        if quiet_gap <= 0:
+            return True
+        return now - self._idle_since >= quiet_gap
 
 
 class MicWatcher:
-    """Background input-capture watcher active during audible playback and drain."""
+    """Background input-capture watcher with continuous quiet-gap tracking."""
 
     def __init__(
         self,
@@ -265,16 +253,21 @@ class MicWatcher:
         on_trigger: Callable[[], None],
         cancel_event: threading.Event,
         poll_interval: float = MIC_POLL_INTERVAL_SECONDS,
+        armed: bool = True,
+        max_consecutive_unknowns: int = 3,
     ) -> None:
         self._probe = probe
         self._on_trigger = on_trigger
         self._cancel_event = cancel_event
         self._poll_interval = poll_interval
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._probe_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._armed = armed
         self._triggered = False
         self._completed = False
         self._thread: threading.Thread | None = None
+        self._quiet = QuietGapState(max_consecutive_unknowns=max_consecutive_unknowns)
 
     @property
     def triggered(self) -> bool:
@@ -293,6 +286,20 @@ class MicWatcher:
             self._thread = thread
             thread.start()
 
+    def arm(self) -> None:
+        with self._lock:
+            self._armed = True
+
+    def wait_for_quiet_gap(self, *, quiet_gap: float) -> int:
+        wait_start = time.monotonic()
+        self._observe()
+        with self._lock:
+            while True:
+                now = time.monotonic()
+                if self._quiet.is_ready(now, quiet_gap):
+                    return max(0, int(round((now - wait_start) * 1000)))
+                self._lock.wait()
+
     def mark_completed(self) -> bool:
         """Mark playback naturally completed. Returns False if a yield already won."""
         with self._lock:
@@ -300,31 +307,47 @@ class MicWatcher:
                 return False
             self._completed = True
             self._stop_event.set()
+            self._lock.notify_all()
             return True
 
     def stop(self) -> None:
         """Idempotently stop and join the watcher thread."""
         self._stop_event.set()
         with self._lock:
+            self._lock.notify_all()
             thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5.0)
+
+    def _observe(self) -> bool:
+        with self._probe_lock:
+            try:
+                state = self._probe()
+            except Exception:
+                state = None
+            now = time.monotonic()
+            with self._lock:
+                self._quiet.observe(state, now)
+                triggered_now = False
+                if (
+                    state is True
+                    and self._armed
+                    and not self._completed
+                    and not self._triggered
+                    and not self._stop_event.is_set()
+                ):
+                    self._triggered = True
+                    self._cancel_event.set()
+                    triggered_now = True
+                self._lock.notify_all()
+        if triggered_now:
+            self._on_trigger()
+        return triggered_now
 
     def _run(self) -> None:
         while not self._stop_event.wait(self._poll_interval):
             with self._lock:
                 if self._completed or self._triggered:
                     return
-            try:
-                state = self._probe()
-            except Exception:
-                state = None
-            if state is not True:
-                continue
-            with self._lock:
-                if self._completed or self._triggered:
-                    return
-                self._triggered = True
-                self._cancel_event.set()
-            self._on_trigger()
-            return
+            if self._observe():
+                return

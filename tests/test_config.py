@@ -404,3 +404,23 @@ def test_mic_courtesy_conflicting_flags_and_invalid_env_or_config(tmp_path: Path
     code_cfg_gap, doc_cfg_gap, _ = invoke_cli(["config"], home=tmp_path)
     assert code_cfg_gap == 1
     assert isinstance(doc_cfg_gap, dict)
+
+
+@pytest.mark.parametrize("raw", ["1", "0", "yes", "no", "on", "off"])
+def test_mic_courtesy_rejects_undocumented_boolean_aliases(tmp_path: Path, raw: str) -> None:
+    code, doc, _ = invoke_cli(
+        ["config"],
+        env={"TTS_AXI_MIC_COURTESY": raw},
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "Invalid mic courtesy value" in doc["error"]
+    assert any("true or false" in line for line in doc["help"])
+
+
+def test_mic_courtesy_boolean_contract_is_case_insensitive(tmp_path: Path) -> None:
+    cfg_true = resolve_config({"TTS_AXI_MIC_COURTESY": "TRUE"}, home=tmp_path)
+    assert cfg_true.mic_courtesy is True
+    cfg_false = resolve_config({"TTS_AXI_MIC_COURTESY": "False"}, home=tmp_path)
+    assert cfg_false.mic_courtesy is False

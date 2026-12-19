@@ -78,6 +78,7 @@ class CoreAudioSink:
         self._carry = b""
         self._free_bufs: deque[ctypes.POINTER(_AudioQueueBuffer)] = deque()
         self._cond = threading.Condition()
+        self._lifecycle = threading.Lock()
         self._in_flight = 0
         self._started = False
         self._closed = False
@@ -215,52 +216,64 @@ class CoreAudioSink:
             )
 
         assert buf is not None
-        try:
-            ctypes.memmove(buf.contents.mAudioData, data, len(data))
-            buf.contents.mAudioDataByteSize = len(data)
-            with self._cond:
-                if self._cancelled or self._closed:
-                    self._free_bufs.append(buf)
-                    return
-                self._in_flight += 1
-
-            status = self._at.AudioQueueEnqueueBuffer(self._aq, buf, 0, None)
-            if status != 0:
+        failure_args: tuple[str, str] | None = None
+        with self._lifecycle:
+            try:
                 with self._cond:
-                    self._in_flight = max(0, self._in_flight - 1)
-                    self._free_bufs.append(buf)
-                    was_cancelled = self._cancelled
-                if was_cancelled:
-                    return
-                self.abort()
-                raise failure(
-                    f"CoreAudio failed to enqueue audio (status {status}).",
-                    "Check macOS sound output settings or try --player ffplay.",
-                )
+                    if self._cancelled or self._closed or self._disposed:
+                        self._free_bufs.append(buf)
+                        return
+                ctypes.memmove(buf.contents.mAudioData, data, len(data))
+                buf.contents.mAudioDataByteSize = len(data)
+                with self._cond:
+                    if self._cancelled or self._closed or self._disposed:
+                        self._free_bufs.append(buf)
+                        return
+                    self._in_flight += 1
 
-            need_start = False
-            with self._cond:
-                if not self._started and not self._cancelled and not self._closed:
-                    self._started = True
-                    need_start = True
-            if need_start:
-                start_status = self._at.AudioQueueStart(self._aq, None)
-                if start_status != 0:
+                status = self._at.AudioQueueEnqueueBuffer(self._aq, buf, 0, None)
+                if status != 0:
                     with self._cond:
+                        self._in_flight = max(0, self._in_flight - 1)
+                        self._free_bufs.append(buf)
                         was_cancelled = self._cancelled
                     if was_cancelled:
                         return
-                    self.abort()
-                    raise failure(
-                        f"No audio output device available "
-                        f"(CoreAudio start status {start_status}).",
-                        "Check macOS sound output settings or use --output FILE to save audio "
-                        "instead.",
+                    failure_args = (
+                        f"CoreAudio failed to enqueue audio (status {status}).",
+                        "Check macOS sound output settings or try --player ffplay.",
                     )
-        finally:
-            with self._cond:
-                self._active_ops = max(0, self._active_ops - 1)
-                self._notify_all()
+                else:
+                    need_start = False
+                    with self._cond:
+                        if (
+                            not self._started
+                            and not self._cancelled
+                            and not self._closed
+                            and not self._disposed
+                        ):
+                            self._started = True
+                            need_start = True
+                    if need_start:
+                        start_status = self._at.AudioQueueStart(self._aq, None)
+                        if start_status != 0:
+                            with self._cond:
+                                was_cancelled = self._cancelled
+                            if was_cancelled:
+                                return
+                            failure_args = (
+                                f"No audio output device available "
+                                f"(CoreAudio start status {start_status}).",
+                                "Check macOS sound output settings or use --output FILE "
+                                "to save audio instead.",
+                            )
+            finally:
+                with self._cond:
+                    self._active_ops = max(0, self._active_ops - 1)
+                    self._notify_all()
+        if failure_args is not None:
+            self.abort()
+            raise failure(*failure_args)
 
     def write(self, chunk: bytes) -> None:
         if not chunk:
@@ -286,28 +299,26 @@ class CoreAudioSink:
             offset += len(piece)
 
     def _stop_queue_if_needed(self) -> None:
-        should_stop = False
-        with self._cond:
-            if self._started and not self._stop_called and self._aq.value:
+        with self._lifecycle:
+            with self._cond:
+                if not self._started or self._stop_called or self._disposed or not self._aq.value:
+                    return
                 self._stop_called = True
-                should_stop = True
-        if should_stop:
             # Synchronous AudioQueueStop may invoke pending buffer callbacks that acquire
             # self._cond, so never hold self._cond across this call.
             self._at.AudioQueueStop(self._aq, 1)
 
     def _dispose_once(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._notify_all()
-            if self._active_ops > 0:
-                self._cond.wait_for(lambda: self._active_ops == 0, timeout=5.0)
-            if self._disposed:
-                return
-            self._disposed = True
-            aq_value = self._aq.value
-        if aq_value:
-            self._at.AudioQueueDispose(self._aq, 1)
+        with self._lifecycle:
+            with self._cond:
+                self._closed = True
+                self._notify_all()
+                if self._disposed:
+                    return
+                self._disposed = True
+                aq_value = self._aq.value
+            if aq_value:
+                self._at.AudioQueueDispose(self._aq, 1)
 
     def finish(self) -> None:
         with self._cond:
@@ -324,7 +335,20 @@ class CoreAudioSink:
             if was_cancelled:
                 return
             if started:
-                self._at.AudioQueueFlush(self._aq)
+                should_flush = False
+                with self._lifecycle:
+                    with self._cond:
+                        if (
+                            not self._cancelled
+                            and not self._closed
+                            and not self._disposed
+                            and self._aq.value
+                        ):
+                            should_flush = True
+                    if should_flush:
+                        self._at.AudioQueueFlush(self._aq)
+                if not should_flush:
+                    return
                 with self._cond:
                     drained = self._cond.wait_for(
                         lambda: self._in_flight == 0 or self._cancelled,

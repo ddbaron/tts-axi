@@ -466,16 +466,8 @@ def handle_say(
         }
         return doc, ExitCode.OK
 
-    waited_ms = mic.wait_for_quiet_gap(
-        probe.is_input_active,
-        quiet_gap=cfg.mic_quiet_gap,
-    )
-
-    sink = sink_factory(
-        requested_player=cfg.player,
-        audio_format=audio_format,
-        sample_rate=sample_rate,
-    )
+    sink: player.AudioSink | None = None
+    waited_ms = 0
     cancel_event = threading.Event()
     interrupt_lock = threading.Lock()
     http_interrupt: list[Callable[[], None]] = []
@@ -485,6 +477,7 @@ def handle_say(
             http_interrupt.append(fn)
 
     def _on_mic_trigger() -> None:
+        assert sink is not None
         sink.abort()
         with interrupt_lock:
             callbacks = list(http_interrupt)
@@ -495,24 +488,31 @@ def handle_say(
         probe.is_input_active,
         on_trigger=_on_mic_trigger,
         cancel_event=cancel_event,
+        armed=False,
     )
-    buffers_until_finish = bool(getattr(sink, "buffers_until_finish", False))
-    audible_started = False
-
-    def _on_chunk(chunk: bytes) -> None:
-        nonlocal audible_started, waited_ms
-        if not buffers_until_finish and not audible_started:
-            audible_started = True
-            waited_ms += mic.wait_for_quiet_gap(
-                probe.is_input_active,
-                quiet_gap=cfg.mic_quiet_gap,
-            )
-            watcher.start()
-        if cancel_event.is_set():
-            return
-        sink.write(chunk)
 
     try:
+        watcher.start()
+        waited_ms = watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+        sink = sink_factory(
+            requested_player=cfg.player,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+        )
+        buffers_until_finish = bool(getattr(sink, "buffers_until_finish", False))
+        audible_started = False
+
+        def _on_chunk(chunk: bytes) -> None:
+            nonlocal audible_started, waited_ms
+            if not buffers_until_finish and not audible_started:
+                audible_started = True
+                waited_ms += watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+                watcher.arm()
+            if cancel_event.is_set():
+                return
+            assert sink is not None
+            sink.write(chunk)
+
         stats = transport.stream_speech(
             cfg.endpoint,
             request,
@@ -524,17 +524,15 @@ def handle_say(
         )
         if not watcher.triggered:
             if buffers_until_finish:
-                waited_ms += mic.wait_for_quiet_gap(
-                    probe.is_input_active,
-                    quiet_gap=cfg.mic_quiet_gap,
-                )
-                watcher.start()
+                waited_ms += watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+                watcher.arm()
             sink.finish()
         completed_naturally = watcher.mark_completed()
         yielded = watcher.triggered and not completed_naturally
     except BaseException:
         watcher.stop()
-        sink.abort()
+        if sink is not None:
+            sink.abort()
         raise
     finally:
         watcher.stop()

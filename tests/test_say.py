@@ -485,55 +485,125 @@ def test_say_waits_for_active_mic_and_reports_waited_ms(
 def test_say_gates_first_audio_when_mic_opens_during_synthesis(
     fake_tts: FakeTTSServer, tmp_path: Path
 ) -> None:
-    # 1st check (pre-request) is clear -> request starts;
-    # 2nd check (first-audio gate before chunk 1) is active -> waits for quiet gap -> plays.
-    probe = FakeMicProbe(supported=True, sequence=[False, True, False, False, False])
-    sink = RecordingSink()
-    code, doc, _ = invoke_cli(
-        [
-            "say",
-            "--endpoint",
-            fake_tts.url,
-            "--mic-quiet-gap",
-            "0.05",
-            "Gate first chunk",
-        ],
-        home=tmp_path,
-        sink_factory=lambda **_kwargs: sink,
-        mic_probe=probe,
-    )
+    request_seen = threading.Event()
+    first_chunk_gate = threading.Event()
+    fake_tts.state.speech_request_received = request_seen
+    fake_tts.state.speech_first_chunk_gate = first_chunk_gate
+    mic_active = threading.Event()
+    closed_at: list[float] = []
+    write_times: list[float] = []
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            return mic_active.is_set()
+
+    class TimedSink(RecordingSink):
+        def write(self, chunk: bytes) -> None:
+            write_times.append(time.monotonic())
+            super().write(chunk)
+
+    def drive_mic() -> None:
+        assert request_seen.wait(timeout=2.0)
+        mic_active.set()
+        time.sleep(0.12)
+        closed_at.append(time.monotonic())
+        mic_active.clear()
+        first_chunk_gate.set()
+
+    driver = threading.Thread(target=drive_mic)
+    driver.start()
+    sink = TimedSink()
+    try:
+        code, doc, _ = invoke_cli(
+            [
+                "say",
+                "--endpoint",
+                fake_tts.url,
+                "--mic-quiet-gap",
+                "0.2",
+                "Gate first chunk",
+            ],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        first_chunk_gate.set()
+        driver.join(timeout=2.0)
     assert code == 0
     assert isinstance(doc, dict)
     assert doc["ok"] is True
-    assert doc["waited_for_mic_ms"] >= 50
+    assert doc["waited_for_mic_ms"] >= 100
     assert "interrupted_by_mic" not in doc
+    assert closed_at and write_times
+    assert write_times[0] - closed_at[0] >= 0.2
     assert sink.finished is True
 
 
 def test_say_afplay_gates_first_audio_before_finish(
     fake_tts: FakeTTSServer, tmp_path: Path
 ) -> None:
-    # Pre-request clear; chunks buffer to temp file; before finish() mic is active -> waits.
-    probe = FakeMicProbe(supported=True, sequence=[False, True, False, False, False])
-    sink = RecordingSink(name="afplay")
-    sink.buffers_until_finish = True  # type: ignore[attr-defined]
-    code, doc, _ = invoke_cli(
-        [
-            "say",
-            "--endpoint",
-            fake_tts.url,
-            "--mic-quiet-gap",
-            "0.05",
-            "Gate afplay",
-        ],
-        home=tmp_path,
-        sink_factory=lambda **_kwargs: sink,
-        mic_probe=probe,
-    )
+    download_gate = threading.Event()
+    fake_tts.state.chunk_gate = download_gate
+    mic_active = threading.Event()
+    chunk1_written = threading.Event()
+    closed_at: list[float] = []
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            return mic_active.is_set()
+
+    class BufferingSink(RecordingSink):
+        buffers_until_finish = True
+
+        def __init__(self) -> None:
+            super().__init__(name="afplay", on_write=lambda _chunk: chunk1_written.set())
+            self.finish_at: float | None = None
+
+        def finish(self) -> None:
+            self.finish_at = time.monotonic()
+            super().finish()
+
+    def drive_mic() -> None:
+        assert chunk1_written.wait(timeout=2.0)
+        mic_active.set()
+        time.sleep(0.12)
+        closed_at.append(time.monotonic())
+        mic_active.clear()
+        download_gate.set()
+
+    driver = threading.Thread(target=drive_mic)
+    driver.start()
+    sink = BufferingSink()
+    try:
+        code, doc, _ = invoke_cli(
+            [
+                "say",
+                "--endpoint",
+                fake_tts.url,
+                "--mic-quiet-gap",
+                "0.2",
+                "Gate afplay",
+            ],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        download_gate.set()
+        driver.join(timeout=2.0)
     assert code == 0
     assert isinstance(doc, dict)
     assert doc["ok"] is True
-    assert doc["waited_for_mic_ms"] >= 50
+    assert doc["waited_for_mic_ms"] >= 100
+    assert closed_at and sink.finish_at is not None
+    assert sink.finish_at - closed_at[0] >= 0.2
     assert sink.finished is True
 
 

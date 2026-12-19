@@ -432,6 +432,10 @@ class AfplayTempFileSink:
                     f"Audio playback failed (afplay exited {code}){suffix}.",
                     "Check macOS sound output settings or use --output FILE.",
                 )
+        except BaseException:
+            if proc is not None:
+                _terminate_process(proc)
+            raise
         finally:
             with self._lock:
                 self._proc = None
