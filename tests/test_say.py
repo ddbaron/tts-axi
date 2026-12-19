@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 from tests.conftest import FakeTTSServer, RecordingSink, invoke_cli
+from tts_axi.transport import _extract_error_detail
 
 
 def test_say_streams_first_chunk_before_response_finishes(
@@ -364,3 +365,86 @@ def test_say_empty_audio_response_fails(fake_tts: FakeTTSServer, tmp_path: Path)
     assert sink.aborted is True
     assert isinstance(doc, dict)
     assert "empty audio" in doc["error"].lower()
+
+
+def test_say_unwraps_fastapi_dict_detail_error(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    fake_tts.state.speech_status = 400
+    fake_tts.state.speech_error_body = json.dumps(
+        {
+            "detail": {
+                "error": "validation_error",
+                "message": "Voice 'bad_voice' not found.",
+                "type": "invalid_request_error",
+            }
+        }
+    ).encode("utf-8")
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "HTTP 400: Voice 'bad_voice' not found." in doc["error"]
+    assert "validation_error" not in doc["error"]
+
+
+def test_say_unwraps_fastapi_list_detail_error(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    fake_tts.state.speech_status = 422
+    fake_tts.state.speech_error_body = json.dumps(
+        {
+            "detail": [
+                {
+                    "type": "less_than_equal",
+                    "loc": ["body", "speed"],
+                    "msg": "Input should be less than or equal to 4",
+                }
+            ]
+        }
+    ).encode("utf-8")
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "HTTP 422: Input should be less than or equal to 4." in doc["error"]
+    assert "less_than_equal" not in doc["error"]
+
+
+def test_extract_error_detail_handles_nested_detail_shapes() -> None:
+    assert (
+        _extract_error_detail(
+            json.dumps({"detail": {"message": "  Unsupported model  "}}).encode("utf-8")
+        )
+        == "Unsupported model"
+    )
+    assert (
+        _extract_error_detail(
+            json.dumps({"detail": [{"msg": "  Field required  "}]}).encode("utf-8")
+        )
+        == "Field required"
+    )
+    assert (
+        _extract_error_detail(
+            json.dumps({"detail": [{"message": "Invalid voice"}]}).encode("utf-8")
+        )
+        == "Invalid voice"
+    )
+    assert (
+        _extract_error_detail(json.dumps({"detail": ["Bad request"]}).encode("utf-8"))
+        == "Bad request"
+    )
+    assert (
+        _extract_error_detail(
+            json.dumps({"detail": [], "message": "Fallback message"}).encode("utf-8")
+        )
+        == "Fallback message"
+    )
+    raw_fallback = json.dumps({"detail": {"code": 400}})
+    assert _extract_error_detail(raw_fallback.encode("utf-8")) == raw_fallback

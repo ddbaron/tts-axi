@@ -54,8 +54,23 @@ def _extract_error_detail(raw: bytes) -> str:
         if isinstance(err, str):
             return err.strip()
         detail = parsed.get("detail")
-        if isinstance(detail, str):
+        if isinstance(detail, dict):
+            nested_msg = detail.get("message")
+            if isinstance(nested_msg, str) and nested_msg.strip():
+                return nested_msg.strip()
+        if isinstance(detail, str) and detail.strip():
             return detail.strip()
+        if isinstance(detail, list):
+            for item in detail:
+                if isinstance(item, dict):
+                    item_msg = item.get("msg")
+                    if isinstance(item_msg, str) and item_msg.strip():
+                        return item_msg.strip()
+                    item_message = item.get("message")
+                    if isinstance(item_message, str) and item_message.strip():
+                        return item_message.strip()
+                elif isinstance(item, str) and item.strip():
+                    return item.strip()
         msg = parsed.get("message")
         if isinstance(msg, str):
             return msg.strip()
