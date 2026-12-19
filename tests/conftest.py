@@ -34,10 +34,12 @@ class FakeTTSState:
     chunk_delay: float = 0.0
     speech_status: int = 200
     speech_error_body: bytes = b'{"error": {"message": "synthetic server error"}}'
+    speech_error_stall_seconds: float = 0.0
     health_status: int = 200
     models_status: int = 200
     required_bearer: str | None = None
     chunk_gate: threading.Event | None = None
+    chunk_gate_wait_succeeded: bool | None = None
     requests: list[RecordedRequest] = field(default_factory=list)
 
 
@@ -97,7 +99,10 @@ class FakeTTSServer:
                     RecordedRequest("POST", self.path, dict(self.headers), parsed)
                 )
                 if not self._check_auth():
-                    payload = b'{"error": {"message": "invalid api key"}}'
+                    auth = self.headers.get("Authorization", "")
+                    payload = json.dumps(
+                        {"error": {"message": f"invalid api key: {auth}"}}
+                    ).encode("utf-8")
                     self.send_response(401)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
@@ -107,11 +112,18 @@ class FakeTTSServer:
 
                 if outer.state.speech_status != 200:
                     payload = outer.state.speech_error_body
+                    stalling = outer.state.speech_error_stall_seconds > 0
+                    declared_length = len(payload) + (16 if stalling else 0)
                     self.send_response(outer.state.speech_status)
                     self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Content-Length", str(declared_length))
+                    if stalling:
+                        self.close_connection = True
                     self.end_headers()
                     self.wfile.write(payload)
+                    self.wfile.flush()
+                    if stalling:
+                        time.sleep(outer.state.speech_error_stall_seconds)
                     return
 
                 self.send_response(200)
@@ -120,7 +132,9 @@ class FakeTTSServer:
                 self.end_headers()
                 for idx, chunk in enumerate(outer.state.chunks):
                     if idx > 0 and outer.state.chunk_gate is not None:
-                        outer.state.chunk_gate.wait(timeout=5.0)
+                        outer.state.chunk_gate_wait_succeeded = outer.state.chunk_gate.wait(
+                            timeout=5.0
+                        )
                     if idx > 0 and outer.state.chunk_delay > 0:
                         time.sleep(outer.state.chunk_delay)
                     header = f"{len(chunk):x}\r\n".encode("ascii")

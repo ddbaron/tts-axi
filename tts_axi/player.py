@@ -61,18 +61,65 @@ def detect_available_players(
     *,
     audio_format: str = "pcm",
     platform: str | None = None,
-    which: Callable[[str], str | None] = shutil.which,
+    which: Callable[[str], str | None] | None = None,
 ) -> list[str]:
     """Return available player names for the current platform and audio format."""
     plat = sys.platform if platform is None else platform
+    finder = shutil.which if which is None else which
     found: list[str] = []
     for name in _candidate_order(plat, audio_format):
+        if not _format_supported_by_player(name, audio_format):
+            continue
         if name == "coreaudio":
             if coreaudio_available(plat):
                 found.append(name)
-        elif which(_player_binary(name)) is not None:
+        elif finder(_player_binary(name)) is not None:
             found.append(name)
     return found
+
+
+def resolve_audio_player(
+    *,
+    requested_player: str,
+    audio_format: str,
+    platform: str | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> str:
+    """Resolve a requested player to an available player supporting the format."""
+    plat = sys.platform if platform is None else platform
+    finder = shutil.which if which is None else which
+    if requested_player == "auto":
+        available = detect_available_players(
+            audio_format=audio_format,
+            platform=plat,
+            which=finder,
+        )
+        if not available:
+            raise failure(
+                f"No supported audio player found for '{audio_format}' playback.",
+                "Install ffplay (ffmpeg), sox, or a standard system audio player "
+                "(pw-play, paplay, aplay), or use --output FILE to save audio instead.",
+            )
+        return available[0]
+
+    chosen = requested_player
+    if not _format_supported_by_player(chosen, audio_format):
+        raise failure(
+            f"Audio player '{chosen}' does not support format '{audio_format}'.",
+            "Use --format pcm, --player auto, or --output FILE.",
+        )
+    if chosen == "coreaudio":
+        if not coreaudio_available(plat):
+            raise failure(
+                "CoreAudio playback is only available on macOS.",
+                "Use --player auto or --output FILE.",
+            )
+    elif finder(_player_binary(chosen)) is None:
+        raise failure(
+            f"Requested audio player '{chosen}' is not installed on PATH.",
+            "Install it, use --player auto, or use --output FILE.",
+        )
+    return chosen
 
 
 def build_player_command(player_name: str, audio_format: str, sample_rate: int) -> list[str]:
@@ -220,27 +267,72 @@ class AfplayTempFileSink:
 
     def __init__(self, audio_format: str) -> None:
         suffix = f".{audio_format}"
-        fd, tmp_name = tempfile.mkstemp(prefix="tts-axi-", suffix=suffix)
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix="tts-axi-", suffix=suffix)
+        except OSError as exc:
+            raise failure(
+                f"Could not create temporary audio file for afplay: {exc}.",
+                "Check available disk space and temp directory permissions, "
+                "or use --output FILE to save audio instead.",
+            ) from None
         self._path = Path(tmp_name)
-        self._file = os.fdopen(fd, "wb")
+        try:
+            self._file = os.fdopen(fd, "wb")
+        except OSError as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                self._path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise failure(
+                f"Could not open temporary audio file for afplay: {exc}.",
+                "Check available disk space and temp directory permissions, "
+                "or use --output FILE to save audio instead.",
+            ) from None
         self._closed = False
 
     def write(self, chunk: bytes) -> None:
-        if chunk and not self._closed:
+        if not chunk or self._closed:
+            return
+        try:
             self._file.write(chunk)
+        except OSError as exc:
+            self.abort()
+            raise failure(
+                f"Could not write temporary audio file for afplay: {exc}.",
+                "Check available disk space and temp directory permissions, "
+                "or use --output FILE to save audio instead.",
+            ) from None
 
     def finish(self) -> None:
         if self._closed:
             return
         self._closed = True
         try:
-            self._file.close()
-            result = subprocess.run(
-                ["afplay", str(self._path)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            try:
+                self._file.close()
+            except OSError as exc:
+                raise failure(
+                    f"Could not finish temporary audio file for afplay: {exc}.",
+                    "Check available disk space and temp directory permissions, "
+                    "or use --output FILE to save audio instead.",
+                ) from None
+            try:
+                result = subprocess.run(
+                    ["afplay", str(self._path)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+            except OSError as exc:
+                raise failure(
+                    f"Could not start afplay: {exc}.",
+                    "Verify afplay is available, use --player ffplay, "
+                    "or use --output FILE to save audio instead.",
+                ) from None
             if result.returncode != 0:
                 detail = result.stderr.decode("utf-8", "replace").strip()[:200]
                 suffix = f": {detail}" if detail else ""
@@ -249,7 +341,14 @@ class AfplayTempFileSink:
                     "Check macOS sound output settings or use --output FILE.",
                 )
         finally:
-            self._path.unlink(missing_ok=True)
+            try:
+                self._file.close()
+            except OSError:
+                pass
+            try:
+                self._path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def abort(self) -> None:
         if self._closed:
@@ -259,7 +358,10 @@ class AfplayTempFileSink:
             self._file.close()
         except OSError:
             pass
-        self._path.unlink(missing_ok=True)
+        try:
+            self._path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def open_audio_sink(
@@ -268,42 +370,15 @@ def open_audio_sink(
     audio_format: str,
     sample_rate: int,
     platform: str | None = None,
-    which: Callable[[str], str | None] = shutil.which,
+    which: Callable[[str], str | None] | None = None,
 ) -> AudioSink:
     """Select and open a local audio playback sink."""
-    plat = sys.platform if platform is None else platform
-
-    if requested_player == "auto":
-        available = detect_available_players(
-            audio_format=audio_format,
-            platform=plat,
-            which=which,
-        )
-        if not available:
-            raise failure(
-                f"No supported audio player found for '{audio_format}' playback.",
-                "Install ffplay (ffmpeg), sox, or a standard system audio player "
-                "(pw-play, paplay, aplay), or use --output FILE to save audio instead.",
-            )
-        chosen = available[0]
-    else:
-        chosen = requested_player
-        if not _format_supported_by_player(chosen, audio_format):
-            raise failure(
-                f"Audio player '{chosen}' does not support format '{audio_format}'.",
-                "Use --format pcm, --player auto, or --output FILE.",
-            )
-        if chosen == "coreaudio":
-            if not coreaudio_available(plat):
-                raise failure(
-                    "CoreAudio playback is only available on macOS.",
-                    "Use --player auto or --output FILE.",
-                )
-        elif which(_player_binary(chosen)) is None:
-            raise failure(
-                f"Requested audio player '{chosen}' is not installed on PATH.",
-                "Install it, use --player auto, or use --output FILE.",
-            )
+    chosen = resolve_audio_player(
+        requested_player=requested_player,
+        audio_format=audio_format,
+        platform=platform,
+        which=which,
+    )
 
     if chosen == "coreaudio":
         return CoreAudioSink(sample_rate=sample_rate)

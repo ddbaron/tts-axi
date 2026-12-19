@@ -7,9 +7,11 @@ import stat
 from pathlib import Path
 
 import pytest
+import toon_format
 
 from tests.conftest import invoke_cli
 from tts_axi.config import resolve_config, validate_endpoint_url
+from tts_axi.output import REDACTED, encode_document
 
 
 @pytest.mark.parametrize(
@@ -65,6 +67,26 @@ def test_config_write_permissions_and_redaction(tmp_path: Path) -> None:
     if os.name == "posix":
         assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
         assert stat.S_IMODE(cfg_file.parent.stat().st_mode) == 0o700
+
+
+def test_document_encoding_redacts_secrets_in_values_and_keys() -> None:
+    secret = "sk-super-secret-token-999"
+    text = encode_document(
+        {
+            "error": f"server echoed {secret}",
+            "nested": [secret],
+            secret: secret,
+        },
+        secrets=(secret,),
+    ).decode("utf-8")
+    assert secret not in text
+    assert REDACTED in text
+    decoded = toon_format.decode(text)
+    assert decoded == {
+        "error": f"server echoed {REDACTED}",
+        "nested": [REDACTED],
+        REDACTED: REDACTED,
+    }
 
 
 def test_config_clear_api_key(tmp_path: Path) -> None:

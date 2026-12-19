@@ -62,6 +62,71 @@ def test_doctor_offline_skips_network(tmp_path: Path, monkeypatch) -> None:
     assert doc["problem_count"] == 0
 
 
+def test_doctor_reports_unavailable_configured_player(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["coreaudio"],
+    )
+    monkeypatch.setattr("tts_axi.player.shutil.which", lambda _name: None)
+    code, doc, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={
+            "TTS_AXI_ENDPOINT": "http://127.0.0.1:8083",
+            "TTS_AXI_PLAYER": "ffplay",
+        },
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert doc["ok"] is False
+    assert doc["player"] == "ffplay"
+    assert any("ffplay" in problem for problem in doc["problems"])
+
+
+def test_doctor_reports_format_incompatible_configured_player(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["coreaudio"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={
+            "TTS_AXI_ENDPOINT": "http://127.0.0.1:8083",
+            "TTS_AXI_PLAYER": "afplay",
+        },
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert doc["ok"] is False
+    assert any("afplay" in problem and "pcm" in problem for problem in doc["problems"])
+
+
+def test_doctor_accepts_available_configured_player(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["coreaudio"],
+    )
+    monkeypatch.setattr(
+        "tts_axi.player.shutil.which",
+        lambda name: f"/usr/bin/{name}",
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={
+            "TTS_AXI_ENDPOINT": "http://127.0.0.1:8083",
+            "TTS_AXI_PLAYER": "ffplay",
+        },
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["player"] == "ffplay"
+
+
 def test_doctor_reports_problems(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "tts_axi.player.detect_available_players",

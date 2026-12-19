@@ -231,7 +231,13 @@ class CoreAudioSink:
             if self._started:
                 self._at.AudioQueueFlush(self._aq)
                 with self._cond:
-                    self._cond.wait_for(lambda: self._in_flight == 0, timeout=60.0)
+                    drained = self._cond.wait_for(lambda: self._in_flight == 0, timeout=60.0)
+                if not drained:
+                    self._at.AudioQueueStop(self._aq, 1)
+                    raise failure(
+                        "CoreAudio playback stalled waiting for audio to finish.",
+                        "Check macOS sound output settings or try --player ffplay.",
+                    )
                 self._at.AudioQueueStop(self._aq, 1)
         finally:
             self._dispose()

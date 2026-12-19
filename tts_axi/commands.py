@@ -22,6 +22,7 @@ from .contracts import (
     MIN_SPEED,
     PROG,
     VALID_FORMATS,
+    CliError,
     ExitCode,
     ParsedCommand,
     SpeechRequest,
@@ -144,7 +145,15 @@ def handle_home(
     """Local-only orientation view (no network request)."""
     cfg = config.resolve_config(environ, home=home)
     players = player.detect_available_players(audio_format=DEFAULT_FORMAT)
-    ready = cfg.endpoint is not None and len(players) > 0
+    try:
+        player.resolve_audio_player(
+            requested_player=cfg.player,
+            audio_format=DEFAULT_FORMAT,
+        )
+        player_ready = True
+    except CliError:
+        player_ready = False
+    ready = cfg.endpoint is not None and player_ready
 
     help_lines: list[str] = []
     if cfg.endpoint is None:
@@ -428,11 +437,15 @@ def handle_doctor(
         problems.append("No TTS endpoint is configured.")
         help_lines.append(f"{PROG} config --endpoint http://127.0.0.1:8083")
 
-    if not players:
-        problems.append("No supported local audio player found for PCM playback.")
-        help_lines.append(
-            "Install ffplay (ffmpeg) or sox, or use --output FILE to save audio instead."
+    selected_player: str | None = None
+    try:
+        selected_player = player.resolve_audio_player(
+            requested_player=cfg.player,
+            audio_format=DEFAULT_FORMAT,
         )
+    except CliError as exc:
+        problems.append(exc.message)
+        help_lines.append(exc.help_line)
 
     server_reachable: bool | None = None
     server_detail: str | None = None
@@ -460,6 +473,7 @@ def handle_doctor(
         "voice": cfg.voice,
         "model": cfg.model,
         "api_key_configured": cfg.api_key is not None,
+        "player": selected_player if selected_player is not None else cfg.player,
         "players": players,
         "offline": offline,
         "server_reachable": server_reachable,

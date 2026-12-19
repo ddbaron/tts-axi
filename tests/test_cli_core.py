@@ -54,6 +54,27 @@ def test_bare_home_unconfigured(tmp_path: Path) -> None:
     assert doc["help"]
 
 
+def test_bare_home_not_ready_for_unavailable_configured_player(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["coreaudio"],
+    )
+    monkeypatch.setattr("tts_axi.player.shutil.which", lambda _name: None)
+    code, doc, _ = invoke_cli(
+        [],
+        env={
+            "TTS_AXI_ENDPOINT": "http://127.0.0.1:8083",
+            "TTS_AXI_PLAYER": "ffplay",
+        },
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ready"] is False
+
+
 def test_unknown_command_and_flags(tmp_path: Path) -> None:
     code, doc, _ = invoke_cli(["bogus"], home=tmp_path)
     assert code == 2

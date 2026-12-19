@@ -131,7 +131,10 @@ def stream_speech(
             raise _translate_network_error(exc, endpoint) from None
 
         if response.status != 200:
-            error_body = response.read(MAX_ERROR_BODY_BYTES)
+            try:
+                error_body = response.read(MAX_ERROR_BODY_BYTES)
+            except Exception:
+                error_body = b""
             detail = _extract_error_detail(error_body)
             suffix = f": {detail}" if detail else ""
             if response.status in (401, 403):

@@ -39,6 +39,7 @@ def test_say_streams_first_chunk_before_response_finishes(
     )
     assert code == 0
     assert first_chunk_seen.is_set()
+    assert fake_tts.state.chunk_gate_wait_succeeded is True
     assert sink.finished is True
     assert sink.aborted is False
     assert b"".join(sink.chunks) == b"\x10\x20" * 32 + b"\x30\x40" * 32
@@ -143,6 +144,8 @@ def test_say_server_errors_and_secret_redaction(fake_tts: FakeTTSServer, tmp_pat
     assert sink.finished is False
     assert isinstance(doc, dict)
     assert "401" in doc["error"]
+    assert "[REDACTED]" in doc["error"]
+    assert "[REDACTED]" in raw
     assert bad_key not in raw
 
 
@@ -158,6 +161,24 @@ def test_say_server_unreachable(tmp_path: Path) -> None:
     assert isinstance(doc, dict)
     assert doc["error"]
     assert doc["help"]
+
+
+def test_say_error_response_body_timeout_is_translated(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    fake_tts.state.speech_status = 500
+    fake_tts.state.speech_error_body = b'{"error": {"message": "stalled"}}'
+    fake_tts.state.speech_error_stall_seconds = 1.0
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--timeout", "0.3", "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "HTTP 500" in doc["error"]
 
 
 def test_say_empty_audio_response_fails(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
