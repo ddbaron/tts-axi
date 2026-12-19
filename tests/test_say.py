@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 from pathlib import Path
 
@@ -198,6 +199,48 @@ def test_say_capped_error_body_does_not_leak_secret_prefix(
     assert "401" in doc["error"]
     assert bad_key[:4] not in raw
     assert bad_key not in raw
+
+
+def test_say_tls_failure_is_translated(tmp_path: Path, monkeypatch) -> None:
+    class FailingConnection:
+        def request(self, *_args, **_kwargs) -> None:
+            raise ssl.SSLCertVerificationError(1, "certificate verify failed")
+
+        def getresponse(self):
+            raise AssertionError("getresponse should not be reached")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "tts_axi.transport._open_connection",
+        lambda *_args, **_kwargs: FailingConnection(),
+    )
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", "https://self-signed.example/tts", "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "TLS error" in doc["error"]
+    assert "https://self-signed.example/tts" in doc["error"]
+    assert "https://self-signed.example/tts" in doc["help"][0]
+
+
+def test_say_server_unreachable_preserves_endpoint_base_path(tmp_path: Path) -> None:
+    sink = RecordingSink()
+    endpoint = "http://127.0.0.1:1/tts"
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", endpoint, "--timeout", "1", "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert endpoint in doc["error"]
 
 
 def test_say_server_unreachable(tmp_path: Path) -> None:

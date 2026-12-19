@@ -129,6 +129,46 @@ def test_doctor_accepts_available_configured_player(tmp_path: Path, monkeypatch)
     assert doc["player"] == "ffplay"
 
 
+def test_doctor_unreachable_help_preserves_endpoint_base_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    endpoint = "http://127.0.0.1:1/tts"
+    code, doc, _ = invoke_cli(
+        ["doctor"],
+        env={"TTS_AXI_ENDPOINT": endpoint},
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert any(endpoint in line for line in doc["help"])
+
+
+def test_doctor_auth_failure_help_suggests_api_key(
+    fake_tts: FakeTTSServer, tmp_path: Path, monkeypatch
+) -> None:
+    fake_tts.state.required_bearer = "expected-key"
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor"],
+        env={"TTS_AXI_ENDPOINT": fake_tts.url},
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert any("authentication required" in problem for problem in doc["problems"])
+    help_text = " ".join(str(line) for line in doc["help"])
+    assert "api-key-stdin" in help_text
+    assert "TTS_AXI_API_KEY" in help_text
+    assert "Verify your TTS service" not in help_text
+
+
 def test_doctor_reports_problems(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "tts_axi.player.detect_available_players",

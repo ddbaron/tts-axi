@@ -64,13 +64,14 @@ def _extract_error_detail(raw: bytes) -> str:
 
 def _translate_network_error(exc: Exception, endpoint: Endpoint) -> Exception:
     if isinstance(exc, ssl.SSLError):
+        detail = getattr(exc, "reason", None) or exc
         return failure(
-            f"TLS error connecting to {endpoint.origin}: {exc.reason or exc}.",
-            f"Verify the certificate for {endpoint.origin} or check {PROG} doctor.",
+            f"TLS error connecting to {endpoint.base_url}: {detail}.",
+            f"Verify the certificate for {endpoint.base_url} or check {PROG} doctor.",
         )
     if isinstance(exc, socket.timeout | TimeoutError):
         return failure(
-            f"TTS server at {endpoint.origin} timed out.",
+            f"TTS server at {endpoint.base_url} timed out.",
             f"Check server health with {PROG} doctor or increase --timeout.",
         )
     if isinstance(exc, socket.gaierror):
@@ -80,16 +81,16 @@ def _translate_network_error(exc: Exception, endpoint: Endpoint) -> Exception:
         )
     if isinstance(exc, ConnectionRefusedError):
         return failure(
-            f"TTS server at {endpoint.origin} refused the connection.",
+            f"TTS server at {endpoint.base_url} refused the connection.",
             f"Verify the TTS service is running and reachable, then run {PROG} doctor.",
         )
     if isinstance(exc, http.client.HTTPException | OSError):
         return failure(
-            f"Could not reach TTS server at {endpoint.origin}: {exc}.",
+            f"Could not reach TTS server at {endpoint.base_url}: {exc}.",
             f"Check network connectivity and run {PROG} doctor.",
         )
     return failure(
-        f"Unexpected transport error talking to {endpoint.origin}.",
+        f"Unexpected transport error talking to {endpoint.base_url}.",
         f"Run {PROG} doctor to inspect endpoint connectivity.",
     )
 
@@ -143,13 +144,13 @@ def stream_speech(
             suffix = f": {detail}" if detail else ""
             if response.status in (401, 403):
                 raise failure(
-                    f"TTS server at {endpoint.origin} rejected authentication "
+                    f"TTS server at {endpoint.base_url} rejected authentication "
                     f"(HTTP {response.status}){suffix}.",
                     f"Configure a valid API key with {PROG} config --api-key-stdin "
                     "or TTS_AXI_API_KEY.",
                 )
             raise failure(
-                f"TTS server at {endpoint.origin} returned HTTP {response.status}{suffix}.",
+                f"TTS server at {endpoint.base_url} returned HTTP {response.status}{suffix}.",
                 f"Check --model, --voice, and server logs, or run {PROG} doctor.",
             )
 
@@ -170,14 +171,14 @@ def stream_speech(
         remaining = getattr(response, "length", None)
         if remaining not in (None, 0):
             raise failure(
-                f"TTS server at {endpoint.origin} returned an incomplete audio response.",
+                f"TTS server at {endpoint.base_url} returned an incomplete audio response.",
                 f"Check network connectivity and retry, or run {PROG} doctor "
                 "to inspect the server and any proxies.",
             )
 
         if total_bytes == 0:
             raise failure(
-                f"TTS server at {endpoint.origin} returned an empty audio response.",
+                f"TTS server at {endpoint.base_url} returned an empty audio response.",
                 f"Verify the server supports format '{request.response_format}' "
                 f"and voice '{request.voice}'.",
             )

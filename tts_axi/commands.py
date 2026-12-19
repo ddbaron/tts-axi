@@ -10,6 +10,7 @@ from typing import TextIO
 
 from . import config, player, transport
 from .contracts import (
+    API_KEY_ENV,
     DEFAULT_FILE_FORMAT,
     DEFAULT_FORMAT,
     DEFAULT_SAMPLE_RATE,
@@ -20,6 +21,7 @@ from .contracts import (
     MAX_SPEED,
     MIN_SAMPLE_RATE,
     MIN_SPEED,
+    OPENAI_API_KEY_ENV,
     PROG,
     VALID_FORMATS,
     CliError,
@@ -459,7 +461,15 @@ def handle_doctor(
         server_detail = detail
         if not reachable:
             problems.append(detail)
-            help_lines.append(f"Verify your TTS service at {cfg.endpoint.origin} is running.")
+            if "(authentication required)" in detail:
+                help_lines.append(
+                    f"Configure a valid API key with {PROG} config --api-key-stdin "
+                    f"or set {API_KEY_ENV} (or {OPENAI_API_KEY_ENV} for api.openai.com)."
+                )
+            else:
+                help_lines.append(
+                    f"Verify your TTS service at {cfg.endpoint.base_url} is running."
+                )
 
     if not help_lines:
         help_lines.append(f'{PROG} say "Doctor check complete"')
