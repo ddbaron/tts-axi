@@ -273,24 +273,30 @@ class SubprocessStreamSink:
                 return
             self._finishing = True
 
-        if self._proc.stdin is not None:
-            try:
-                self._proc.stdin.close()
-            except OSError:
-                pass
-        code = self._proc.wait()
-        with self._lock:
-            self._closed = True
-            was_cancelled = self._cancelled
-        if was_cancelled:
-            return
-        detail = self._stderr_summary()
-        if code != 0:
-            suffix = f": {detail}" if detail else ""
-            raise failure(
-                f"Audio playback failed ({self.name} exited {code}){suffix}.",
-                "Check that an audio output device is available, or use --output FILE.",
-            )
+        try:
+            if self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.close()
+                except OSError:
+                    pass
+            code = self._proc.wait()
+            with self._lock:
+                self._closed = True
+                was_cancelled = self._cancelled
+            if was_cancelled:
+                return
+            detail = self._stderr_summary()
+            if code != 0:
+                suffix = f": {detail}" if detail else ""
+                raise failure(
+                    f"Audio playback failed ({self.name} exited {code}){suffix}.",
+                    "Check that an audio output device is available, or use --output FILE.",
+                )
+        except BaseException:
+            _terminate_process(self._proc)
+            with self._lock:
+                self._closed = True
+            raise
 
     def abort(self) -> None:
         with self._lock:

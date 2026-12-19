@@ -446,10 +446,10 @@ def handle_say(
                 timeout=timeout,
                 on_chunk=sink.write,
             )
+            sink.finish()
         except BaseException:
             sink.abort()
             raise
-        sink.finish()
 
         doc = {
             "ok": True,

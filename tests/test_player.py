@@ -807,3 +807,30 @@ def test_afplay_keyboard_interrupt_terminates_child_before_clearing_proc(
                 proc.kill()
                 real_wait = proc.wait
                 real_wait()
+
+
+def test_subprocess_sink_keyboard_interrupt_terminates_child() -> None:
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    sink = SubprocessStreamSink("test-interrupt", cmd, align_pcm=False)
+    sink.write(b"audio-bytes")
+    proc = sink._proc
+    real_wait = proc.wait
+    interrupted = False
+
+    def wait_once(timeout=None):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt()
+        return real_wait(timeout=timeout)
+
+    proc.wait = wait_once  # type: ignore[method-assign]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sink.finish()
+        assert proc.poll() is not None
+        assert sink._closed is True
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            real_wait()

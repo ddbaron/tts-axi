@@ -490,6 +490,7 @@ def test_say_gates_first_audio_when_mic_opens_during_synthesis(
     fake_tts.state.speech_request_received = request_seen
     fake_tts.state.speech_first_chunk_gate = first_chunk_gate
     mic_active = threading.Event()
+    mic_observed = threading.Event()
     closed_at: list[float] = []
     write_times: list[float] = []
 
@@ -498,7 +499,10 @@ def test_say_gates_first_audio_when_mic_opens_during_synthesis(
             return True
 
         def is_input_active(self) -> bool | None:
-            return mic_active.is_set()
+            if mic_active.is_set():
+                mic_observed.set()
+                return True
+            return False
 
     class TimedSink(RecordingSink):
         def write(self, chunk: bytes) -> None:
@@ -508,7 +512,7 @@ def test_say_gates_first_audio_when_mic_opens_during_synthesis(
     def drive_mic() -> None:
         assert request_seen.wait(timeout=2.0)
         mic_active.set()
-        time.sleep(0.12)
+        assert mic_observed.wait(timeout=2.0)
         closed_at.append(time.monotonic())
         mic_active.clear()
         first_chunk_gate.set()
@@ -549,6 +553,7 @@ def test_say_afplay_gates_first_audio_before_finish(
     download_gate = threading.Event()
     fake_tts.state.chunk_gate = download_gate
     mic_active = threading.Event()
+    mic_observed = threading.Event()
     chunk1_written = threading.Event()
     closed_at: list[float] = []
 
@@ -557,7 +562,10 @@ def test_say_afplay_gates_first_audio_before_finish(
             return True
 
         def is_input_active(self) -> bool | None:
-            return mic_active.is_set()
+            if mic_active.is_set():
+                mic_observed.set()
+                return True
+            return False
 
     class BufferingSink(RecordingSink):
         buffers_until_finish = True
@@ -573,7 +581,7 @@ def test_say_afplay_gates_first_audio_before_finish(
     def drive_mic() -> None:
         assert chunk1_written.wait(timeout=2.0)
         mic_active.set()
-        time.sleep(0.12)
+        assert mic_observed.wait(timeout=2.0)
         closed_at.append(time.monotonic())
         mic_active.clear()
         download_gate.set()
@@ -863,3 +871,22 @@ def test_say_unrelated_server_error_not_relabeled_as_mic_yield(
     assert isinstance(doc, dict)
     assert "HTTP 500" in doc["error"]
     assert "interrupted_by_mic" not in doc
+
+
+def test_say_non_courtesy_finish_interrupt_aborts_sink(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    class InterruptingSink(RecordingSink):
+        def finish(self) -> None:
+            raise KeyboardInterrupt()
+
+    sink = InterruptingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--no-mic-courtesy", "Interrupt finish"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "Interrupted during speech playback" in doc["error"]
+    assert sink.aborted is True

@@ -335,8 +335,16 @@ def test_quiet_gap_state_unknowns_reset_gap_and_fail_open_when_sustained() -> No
 
 def test_watcher_tracks_activity_between_quiet_gap_waits() -> None:
     active = threading.Event()
+    observed_active = threading.Event()
+
+    def probe() -> bool:
+        if active.is_set():
+            observed_active.set()
+            return True
+        return False
+
     watcher = MicWatcher(
-        active.is_set,
+        probe,
         on_trigger=lambda: None,
         cancel_event=threading.Event(),
         poll_interval=0.01,
@@ -346,7 +354,7 @@ def test_watcher_tracks_activity_between_quiet_gap_waits() -> None:
     try:
         assert watcher.wait_for_quiet_gap(quiet_gap=0.1) == 0
         active.set()
-        time.sleep(0.05)
+        assert observed_active.wait(timeout=2.0)
         closed_before = time.monotonic()
         active.clear()
         waited = watcher.wait_for_quiet_gap(quiet_gap=0.15)
