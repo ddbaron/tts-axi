@@ -231,11 +231,12 @@ def _read_config_file(path: Path) -> tuple[dict[str, str], bool, bool | None]:
 
 
 def write_config_file(path: Path, data: Mapping[str, str]) -> None:
-    """Write the config file atomically with 0600 permissions inside a 0700 directory."""
+    """Write the config file atomically with 0600 permissions."""
     parent = path.parent
     try:
+        parent_existed = parent.exists()
         parent.mkdir(parents=True, exist_ok=True)
-        if os.name == "posix":
+        if os.name == "posix" and not parent_existed:
             os.chmod(parent, 0o700)
     except OSError:
         raise failure(

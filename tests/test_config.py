@@ -69,6 +69,26 @@ def test_config_write_permissions_and_redaction(tmp_path: Path) -> None:
         assert stat.S_IMODE(cfg_file.parent.stat().st_mode) == 0o700
 
 
+def test_config_preserves_existing_parent_directory_mode(tmp_path: Path) -> None:
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    if os.name == "posix":
+        os.chmod(existing, 0o755)
+    cfg_file = existing / "config.json"
+    code, doc, _ = invoke_cli(
+        ["config", "--endpoint", "http://127.0.0.1:8083"],
+        env={"TTS_AXI_CONFIG": str(cfg_file)},
+        home=tmp_path / "home",
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["saved"] is True
+    assert cfg_file.exists()
+    if os.name == "posix":
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+        assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
+
+
 def test_document_encoding_redacts_secrets_in_values_and_keys() -> None:
     secret = "sk-super-secret-token-999"
     text = encode_document(

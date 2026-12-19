@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from .contracts import PROG, failure
+from .contracts import PROG, VALID_FORMATS, failure
 from .coreaudio import CoreAudioSink, coreaudio_available
 
 
@@ -104,9 +104,19 @@ def resolve_audio_player(
 
     chosen = requested_player
     if not _format_supported_by_player(chosen, audio_format):
+        supported = ", ".join(
+            fmt for fmt in VALID_FORMATS if _format_supported_by_player(chosen, fmt)
+        )
+        if supported:
+            help_line = (
+                f"Use a format supported by {chosen} ({supported}), --player auto, "
+                "or --output FILE."
+            )
+        else:
+            help_line = "Use --player auto or --output FILE."
         raise failure(
             f"Audio player '{chosen}' does not support format '{audio_format}'.",
-            "Use --format pcm, --player auto, or --output FILE.",
+            help_line,
         )
     if chosen == "coreaudio":
         if not coreaudio_available(plat):
@@ -194,8 +204,7 @@ class SubprocessStreamSink:
             raw = self._proc.stderr.read()
         except OSError:
             return ""
-        text = raw.decode("utf-8", "replace").strip()
-        return text[:200]
+        return raw.decode("utf-8", "replace").strip()
 
     def write(self, chunk: bytes) -> None:
         if not chunk or self._closed:
@@ -334,7 +343,7 @@ class AfplayTempFileSink:
                     "or use --output FILE to save audio instead.",
                 ) from None
             if result.returncode != 0:
-                detail = result.stderr.decode("utf-8", "replace").strip()[:200]
+                detail = result.stderr.decode("utf-8", "replace").strip()
                 suffix = f": {detail}" if detail else ""
                 raise failure(
                     f"Audio playback failed (afplay exited {result.returncode}){suffix}.",

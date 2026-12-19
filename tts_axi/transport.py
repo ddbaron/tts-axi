@@ -46,20 +46,20 @@ def _extract_error_detail(raw: bytes) -> str:
     try:
         parsed = json.loads(text)
     except ValueError:
-        return text[:200]
+        return text
     if isinstance(parsed, dict):
         err = parsed.get("error")
         if isinstance(err, dict) and isinstance(err.get("message"), str):
-            return err["message"].strip()[:200]
+            return err["message"].strip()
         if isinstance(err, str):
-            return err.strip()[:200]
+            return err.strip()
         detail = parsed.get("detail")
         if isinstance(detail, str):
-            return detail.strip()[:200]
+            return detail.strip()
         msg = parsed.get("message")
         if isinstance(msg, str):
-            return msg.strip()[:200]
-    return text[:200]
+            return msg.strip()
+    return text
 
 
 def _translate_network_error(exc: Exception, endpoint: Endpoint) -> Exception:

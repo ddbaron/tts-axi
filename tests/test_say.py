@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -147,6 +148,30 @@ def test_say_server_errors_and_secret_redaction(fake_tts: FakeTTSServer, tmp_pat
     assert "[REDACTED]" in doc["error"]
     assert "[REDACTED]" in raw
     assert bad_key not in raw
+
+
+def test_say_long_error_detail_straddling_secret_is_redacted(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    bad_key = "wrong-secret-key-xyz"
+    message = "x" * 160 + f"Authorization: Bearer {bad_key}"
+    fake_tts.state.speech_status = 401
+    fake_tts.state.speech_error_body = json.dumps(
+        {"error": {"message": message}}
+    ).encode("utf-8")
+    sink = RecordingSink()
+    code, doc, raw = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--api-key", bad_key, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "401" in doc["error"]
+    assert "[REDACTED]" in raw
+    assert bad_key not in raw
+    assert bad_key[:10] not in raw
 
 
 def test_say_server_unreachable(tmp_path: Path) -> None:

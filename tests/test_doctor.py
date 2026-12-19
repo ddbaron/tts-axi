@@ -102,6 +102,8 @@ def test_doctor_reports_format_incompatible_configured_player(
     assert isinstance(doc, dict)
     assert doc["ok"] is False
     assert any("afplay" in problem and "pcm" in problem for problem in doc["problems"])
+    assert not any("--format pcm" in line for line in doc["help"])
+    assert any("wav" in line for line in doc["help"])
 
 
 def test_doctor_accepts_available_configured_player(tmp_path: Path, monkeypatch) -> None:

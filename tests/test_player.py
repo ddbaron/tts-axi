@@ -132,6 +132,22 @@ def test_open_audio_sink_auto_rejects_only_incompatible_player() -> None:
     assert "No supported audio player" in exc_info.value.message
 
 
+def test_unsupported_format_help_lists_supported_formats() -> None:
+    with pytest.raises(CliError) as exc_info:
+        open_audio_sink(
+            requested_player="afplay",
+            audio_format="pcm",
+            sample_rate=24000,
+            platform="darwin",
+            which=lambda _name: "/usr/bin/afplay",
+        )
+    assert exc_info.value.exit_code == ExitCode.FAILURE
+    assert "does not support format 'pcm'" in exc_info.value.message
+    assert "--format pcm" not in exc_info.value.help_line
+    assert "wav" in exc_info.value.help_line
+    assert "mp3" in exc_info.value.help_line
+
+
 def test_auto_detection_skips_incompatible_first_candidate() -> None:
     installed = {"pw-play": "/usr/bin/pw-play", "ffplay": "/usr/bin/ffplay"}
     players = detect_available_players(
