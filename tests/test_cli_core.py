@@ -118,3 +118,21 @@ def test_unknown_command_and_flags(tmp_path: Path) -> None:
     assert code4 == 2
     assert isinstance(doc4, dict)
     assert "Repeated flag" in doc4["error"]
+
+
+def test_mic_courtesy_help_and_env_docs(tmp_path: Path) -> None:
+    code, root_doc, _ = invoke_cli(["--help"], home=tmp_path)
+    assert code == 0
+    assert isinstance(root_doc, dict)
+    env_text = " ".join(str(x) for x in root_doc.get("env", []))
+    assert "TTS_AXI_MIC_COURTESY" in env_text
+    assert "TTS_AXI_MIC_QUIET_GAP" in env_text
+
+    for sub in ("say", "config"):
+        sub_code, sub_doc, _ = invoke_cli([sub, "--help"], home=tmp_path)
+        assert sub_code == 0
+        assert isinstance(sub_doc, dict)
+        flags_text = " ".join(str(x) for x in sub_doc.get("flags", []))
+        assert "--mic-courtesy" in flags_text
+        assert "--no-mic-courtesy" in flags_text
+        assert "--mic-quiet-gap" in flags_text

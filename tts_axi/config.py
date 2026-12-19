@@ -19,10 +19,14 @@ from pathlib import Path
 from .contracts import (
     API_KEY_ENV,
     CONFIG_PATH_ENV,
+    DEFAULT_MIC_COURTESY,
+    DEFAULT_MIC_QUIET_GAP,
     DEFAULT_MODEL,
     DEFAULT_VOICE,
     ENDPOINT_ENV,
     MAX_CONFIG_BYTES,
+    MIC_COURTESY_ENV,
+    MIC_QUIET_GAP_ENV,
     MODEL_ENV,
     OPENAI_API_KEY_ENV,
     PLAYER_ENV,
@@ -33,9 +37,14 @@ from .contracts import (
     ResolvedConfig,
     SecretValue,
     failure,
+    usage_error,
 )
 
-_ALLOWED_CONFIG_KEYS = frozenset({"endpoint", "voice", "model", "api_key", "player"})
+_ALLOWED_CONFIG_KEYS = frozenset(
+    {"endpoint", "voice", "model", "api_key", "player", "mic_courtesy", "mic_quiet_gap"}
+)
+_TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
+_FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
 _OPENAI_HOST = "api.openai.com"
 _SOURCE_KINDS = {
     "--endpoint": "flag",
@@ -172,6 +181,47 @@ def validate_player_name(raw: str, source: str) -> str:
     return value
 
 
+def validate_mic_courtesy(raw: str, source: str) -> bool:
+    """Validate a boolean microphone courtesy setting."""
+    value = raw.strip().lower()
+    if value in _TRUE_TOKENS:
+        return True
+    if value in _FALSE_TOKENS:
+        return False
+    err_fn = usage_error if source.startswith("--") else failure
+    raise err_fn(
+        f"Invalid mic courtesy value from {source}: {raw.strip() or raw}.",
+        "Use true/false (or 1/0, yes/no, on/off).",
+    )
+
+
+def validate_mic_quiet_gap(raw: str, source: str) -> float:
+    """Validate a finite, non-negative microphone quiet-gap duration in seconds."""
+    err_fn = usage_error if source.startswith("--") else failure
+    text = raw.strip()
+    try:
+        value = float(text)
+    except ValueError:
+        raise err_fn(
+            f"Invalid mic quiet gap from {source}: {text or raw}.",
+            "Pass a finite non-negative number of seconds, e.g. 1.5 or 0.",
+        ) from None
+    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+        raise err_fn(
+            f"Invalid mic quiet gap from {source}: {text or raw}.",
+            "Pass a finite non-negative number of seconds, e.g. 1.5 or 0.",
+        )
+    return value
+
+
+def format_mic_courtesy(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def format_mic_quiet_gap(value: float) -> str:
+    return "0" if value == 0 else f"{value:g}"
+
+
 def _read_config_file(path: Path) -> tuple[dict[str, str], bool, bool | None]:
     """Read raw string fields from the JSON config file.
 
@@ -297,6 +347,8 @@ def resolve_config(
     flag_model: str | None = None,
     flag_api_key: str | None = None,
     flag_player: str | None = None,
+    flag_mic_courtesy: bool | None = None,
+    flag_mic_quiet_gap: float | None = None,
     home: Path | None = None,
 ) -> ResolvedConfig:
     """Resolve effective configuration with precedence: flags > env > config > defaults."""
@@ -371,6 +423,34 @@ def resolve_config(
         player = "auto"
         player_source = "default"
 
+    # Microphone courtesy
+    if flag_mic_courtesy is not None:
+        mic_courtesy = flag_mic_courtesy
+        mic_courtesy_source = "flag"
+    elif environ.get(MIC_COURTESY_ENV, "").strip():
+        mic_courtesy = validate_mic_courtesy(environ[MIC_COURTESY_ENV], MIC_COURTESY_ENV)
+        mic_courtesy_source = "env"
+    elif file_data.get("mic_courtesy", "").strip():
+        mic_courtesy = validate_mic_courtesy(file_data["mic_courtesy"], "config file")
+        mic_courtesy_source = "config"
+    else:
+        mic_courtesy = DEFAULT_MIC_COURTESY
+        mic_courtesy_source = "default"
+
+    # Microphone quiet gap
+    if flag_mic_quiet_gap is not None:
+        mic_quiet_gap = flag_mic_quiet_gap
+        mic_quiet_gap_source = "flag"
+    elif environ.get(MIC_QUIET_GAP_ENV, "").strip():
+        mic_quiet_gap = validate_mic_quiet_gap(environ[MIC_QUIET_GAP_ENV], MIC_QUIET_GAP_ENV)
+        mic_quiet_gap_source = "env"
+    elif file_data.get("mic_quiet_gap", "").strip():
+        mic_quiet_gap = validate_mic_quiet_gap(file_data["mic_quiet_gap"], "config file")
+        mic_quiet_gap_source = "config"
+    else:
+        mic_quiet_gap = DEFAULT_MIC_QUIET_GAP
+        mic_quiet_gap_source = "default"
+
     return ResolvedConfig(
         config_path=config_path,
         config_exists=config_exists,
@@ -383,6 +463,10 @@ def resolve_config(
         api_key=api_key,
         player=player,
         player_source=player_source,
+        mic_courtesy=mic_courtesy,
+        mic_courtesy_source=mic_courtesy_source,
+        mic_quiet_gap=mic_quiet_gap,
+        mic_quiet_gap_source=mic_quiet_gap_source,
     )
 
 

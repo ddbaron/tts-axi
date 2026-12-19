@@ -8,16 +8,19 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
-from . import commands, config, output
+from . import commands, config, mic, output
 from ._version import VERSION
 from .contracts import (
     API_KEY_ENV,
     CONFIG_PATH_ENV,
     DEFAULT_FORMAT,
+    DEFAULT_MIC_QUIET_GAP,
     DEFAULT_MODEL,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_VOICE,
     ENDPOINT_ENV,
+    MIC_COURTESY_ENV,
+    MIC_QUIET_GAP_ENV,
     MODEL_ENV,
     OPENAI_API_KEY_ENV,
     PLAYER_ENV,
@@ -49,14 +52,17 @@ _VALUE_FLAGS: dict[str, tuple[str, ...]] = {
         "--player",
         "--sample-rate",
         "--timeout",
+        "--mic-quiet-gap",
     ),
-    "config": ("--endpoint", "--voice", "--model", "--player"),
+    "config": ("--endpoint", "--voice", "--model", "--player", "--mic-quiet-gap"),
     "doctor": (),
 }
 
 _SWITCH_FLAGS: dict[str, frozenset[str]] = {
-    "say": frozenset(),
-    "config": frozenset({"--api-key-stdin", "--clear-api-key"}),
+    "say": frozenset({"--mic-courtesy", "--no-mic-courtesy"}),
+    "config": frozenset(
+        {"--api-key-stdin", "--clear-api-key", "--mic-courtesy", "--no-mic-courtesy"}
+    ),
     "doctor": frozenset({"--offline"}),
 }
 
@@ -70,22 +76,28 @@ _USAGE: dict[str, str] = {
     "say": (
         f"{PROG} say [--endpoint URL] [--voice NAME] [--model NAME] [--api-key KEY] "
         f"[--speed FLOAT] [--instructions TEXT] [--format FORMAT] [--output PATH] "
-        f"[--player NAME] [--sample-rate HZ] [--timeout SEC] [--text TEXT | -- <text>]"
+        f"[--player NAME] [--sample-rate HZ] [--timeout SEC] "
+        f"[--mic-courtesy | --no-mic-courtesy] [--mic-quiet-gap SEC] "
+        f"[--text TEXT | -- <text>]"
     ),
     "config": (
         f"{PROG} config [--endpoint URL] [--voice NAME] [--model NAME] [--player NAME] "
+        f"[--mic-courtesy | --no-mic-courtesy] [--mic-quiet-gap SEC] "
         f"[--api-key-stdin | --clear-api-key]"
     ),
     "doctor": f"{PROG} doctor [--offline]",
 }
 
 _FLAG_SUMMARY: dict[str, tuple[str, ...]] = {
-    "say": _VALUE_FLAGS["say"] + ("--help",),
+    "say": _VALUE_FLAGS["say"] + ("--mic-courtesy", "--no-mic-courtesy", "--help"),
     "config": (
         "--endpoint",
         "--voice",
         "--model",
         "--player",
+        "--mic-courtesy",
+        "--no-mic-courtesy",
+        "--mic-quiet-gap",
         "--api-key-stdin",
         "--clear-api-key",
         "--help",
@@ -235,6 +247,11 @@ def _root_help_document() -> dict[str, object]:
             f"{API_KEY_ENV} -- optional Bearer API key for any endpoint",
             f"{OPENAI_API_KEY_ENV} -- used automatically only for api.openai.com",
             f"{PLAYER_ENV} -- audio player override ({', '.join(VALID_PLAYERS)})",
+            f"{MIC_COURTESY_ENV} -- wait/yield when microphone input is active (default: true)",
+            (
+                f"{MIC_QUIET_GAP_ENV} -- quiet gap in seconds after mic closes "
+                f"(default: {DEFAULT_MIC_QUIET_GAP:g})"
+            ),
             f"{CONFIG_PATH_ENV} -- override config file path",
         ],
         "examples": [
@@ -272,6 +289,12 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
                 f"--player NAME -- local player backend ({', '.join(VALID_PLAYERS)})",
                 f"--sample-rate HZ -- raw PCM sample rate in Hz (default: {DEFAULT_SAMPLE_RATE})",
                 "--timeout SEC -- request timeout in seconds (default: 60)",
+                "--mic-courtesy -- wait for active mic and yield if mic opens (default: on)",
+                "--no-mic-courtesy -- disable microphone courtesy for this invocation",
+                (
+                    "--mic-quiet-gap SEC -- quiet gap in seconds after mic closes "
+                    f"(default: {DEFAULT_MIC_QUIET_GAP:g})"
+                ),
             ],
             "examples": [
                 f'{PROG} say "Hello from the command line."',
@@ -292,6 +315,12 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
                 ),
                 "--model NAME -- save default model name",
                 f"--player NAME -- save default audio player ({', '.join(VALID_PLAYERS)})",
+                "--mic-courtesy -- save microphone courtesy enabled",
+                "--no-mic-courtesy -- save microphone courtesy disabled",
+                (
+                    "--mic-quiet-gap SEC -- save default quiet gap in seconds "
+                    f"(default: {DEFAULT_MIC_QUIET_GAP:g})"
+                ),
                 "--api-key-stdin -- read optional API key from stdin and store with mode 0600",
                 "--clear-api-key -- remove stored API key from config file",
             ],
@@ -339,6 +368,7 @@ def run_cli(
     stdout_stream: BinaryIO | None = None,
     home: Path | None = None,
     sink_factory: commands.SinkFactory | None = None,
+    mic_probe: mic.MicProbe | None = None,
 ) -> int:
     """Execute tts-axi with injectable streams/env and return the process exit code."""
     env = os.environ if environ is None else environ
@@ -392,11 +422,15 @@ def run_cli(
             }
             if sink_factory is not None:
                 kwargs["sink_factory"] = sink_factory
+            if mic_probe is not None:
+                kwargs["mic_probe"] = mic_probe
             doc, code = commands.handle_say(parsed, env, **kwargs)  # type: ignore[arg-type]
         elif parsed.name == "config":
-            doc, code = commands.handle_config(parsed, env, stdin_stream=in_stream, home=home)
+            doc, code = commands.handle_config(
+                parsed, env, stdin_stream=in_stream, home=home, mic_probe=mic_probe
+            )
         else:
-            doc, code = commands.handle_doctor(parsed, env, home=home)
+            doc, code = commands.handle_doctor(parsed, env, home=home, mic_probe=mic_probe)
 
         _emit(doc)
         return int(code)

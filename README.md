@@ -96,9 +96,32 @@ Precedence per field: **CLI flags > environment variables > `~/.config/tts-axi/c
 - `TTS_AXI_API_KEY` - Optional Bearer API key sent to the configured endpoint.
 - `OPENAI_API_KEY` - Used automatically **only** when the endpoint host is `api.openai.com` (never sent to self-hosted endpoints).
 - `TTS_AXI_PLAYER` - Audio player backend override (`auto`, `coreaudio`, `ffplay`, `sox`, `pw-play`, `paplay`, `aplay`, `afplay`).
+- `TTS_AXI_MIC_COURTESY` - Enable or disable microphone courtesy (`true`/`false`, default: `true`).
+- `TTS_AXI_MIC_QUIET_GAP` - Seconds of quiet after microphone activity stops before speaking (non-negative float, default: `1.5`).
 - `TTS_AXI_CONFIG` - Override config file path (default: `$XDG_CONFIG_HOME/tts-axi/config.json` or `~/.config/tts-axi/config.json`).
 
 API keys are never printed in stdout, stderr, errors, or `doctor` output.
+
+## Microphone Courtesy
+
+To avoid talking over dictation or calls, `tts-axi` enables **microphone courtesy** by default for local playback:
+
+- **Before speaking:** If any application is actively capturing audio from a microphone, `tts-axi` holds playback until capture stops and remains quiet for the configured quiet gap (default `1.5` seconds).
+- **While speaking:** `tts-axi` keeps monitoring and stops playback immediately if a microphone becomes active, exiting `0` with `interrupted_by_mic: true`.
+- **Detection:** On macOS, `tts-axi` reads the system CoreAudio HAL input-process state (`kAudioHardwarePropertyProcessObjectList` / `kAudioProcessPropertyIsRunningInput`), so it works with any dictation or conferencing app without app-specific hooks.
+- **Fallback & file output:** On non-macOS platforms, or if microphone detection is unavailable or fails, `tts-axi` fails open and speaks normally. Writing to a file (`--output PATH`) never waits for or monitors the microphone.
+
+```sh
+# Speak immediately without waiting for or yielding to the microphone
+tts-axi say --no-mic-courtesy "Urgent alert."
+
+# Use a 2-second quiet gap after dictation ends
+tts-axi say --mic-quiet-gap 2.0 "Build finished."
+
+# Persist microphone courtesy settings in ~/.config/tts-axi/config.json
+tts-axi config --mic-quiet-gap 2.0
+tts-axi config --no-mic-courtesy
+```
 
 ## Local Audio Playback
 
@@ -108,9 +131,9 @@ API keys are never printed in stdout, stderr, errors, or `doctor` output.
 
 ## Output and Exit Codes
 
-- **stdout:** Compact TOON document (or bare version string for `--version`, `-v`, `-V`). `say` reports `ok`, `mode`, `endpoint`, `model`, `voice`, `format`, `chars`, `bytes`, `ttfa_ms` (time to first audio byte), and `total_ms`.
+- **stdout:** Compact TOON document (or bare version string for `--version`, `-v`, `-V`). `say` reports `ok`, `mode`, `endpoint`, `model`, `voice`, `format`, `chars`, `bytes`, `ttfa_ms` (time to first audio byte), and `total_ms` (plus `waited_for_mic_ms` when it waited for the mic, and `interrupted_by_mic: true` when playback yielded to the mic).
 - **stderr:** Empty on normal operation.
-- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, and `server_reachable`.
+- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, `mic_courtesy`, `mic_quiet_gap`, `mic_detection_supported`, and `server_reachable`.
 - **Exit codes:** `0` success, `1` configuration/network/server/playback failure, `2` usage error or empty input.
 
 ## Development

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from tests.conftest import FakeTTSServer, invoke_cli
+from tests.conftest import FakeMicProbe, FakeTTSServer, invoke_cli
 
 
 def test_doctor_healthy_online(fake_tts: FakeTTSServer, tmp_path: Path, monkeypatch) -> None:
@@ -182,3 +182,34 @@ def test_doctor_reports_problems(tmp_path: Path, monkeypatch) -> None:
     assert isinstance(doc, dict)
     assert doc["ok"] is False
     assert doc["problem_count"] >= 2
+
+
+def test_doctor_reports_mic_courtesy_and_detection_support(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:8083"},
+        home=tmp_path,
+        mic_probe=FakeMicProbe(supported=True),
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["mic_courtesy"] is True
+    assert doc["mic_quiet_gap"] == 1.5
+    assert doc["mic_detection_supported"] is True
+
+    code2, doc2, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:8083"},
+        home=tmp_path,
+        mic_probe=FakeMicProbe(supported=False),
+    )
+    assert code2 == 0
+    assert isinstance(doc2, dict)
+    assert doc2["ok"] is True
+    assert doc2["problem_count"] == 0
+    assert doc2["mic_detection_supported"] is False

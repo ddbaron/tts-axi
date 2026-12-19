@@ -17,6 +17,8 @@ API_KEY_ENV = "TTS_AXI_API_KEY"
 OPENAI_API_KEY_ENV = "OPENAI_API_KEY"
 CONFIG_PATH_ENV = "TTS_AXI_CONFIG"
 PLAYER_ENV = "TTS_AXI_PLAYER"
+MIC_COURTESY_ENV = "TTS_AXI_MIC_COURTESY"
+MIC_QUIET_GAP_ENV = "TTS_AXI_MIC_QUIET_GAP"
 
 DEFAULT_MODEL = "tts-1"
 DEFAULT_VOICE = "alloy"
@@ -24,6 +26,9 @@ DEFAULT_FORMAT = "pcm"
 DEFAULT_FILE_FORMAT = "mp3"
 DEFAULT_SAMPLE_RATE = 24000
 DEFAULT_TIMEOUT_SECONDS = 60.0
+DEFAULT_MIC_COURTESY = True
+DEFAULT_MIC_QUIET_GAP = 1.5
+MIC_POLL_INTERVAL_SECONDS = 0.05
 DOCTOR_TIMEOUT_SECONDS = 5.0
 MAX_CONFIG_BYTES = 65536
 MAX_ERROR_BODY_BYTES = 4096
@@ -128,6 +133,10 @@ class ResolvedConfig:
     api_key: SecretValue | None
     player: str
     player_source: str  # "flag" | "env" | "config" | "default"
+    mic_courtesy: bool = DEFAULT_MIC_COURTESY
+    mic_courtesy_source: str = "default"  # "flag" | "env" | "config" | "default"
+    mic_quiet_gap: float = DEFAULT_MIC_QUIET_GAP
+    mic_quiet_gap_source: str = "default"  # "flag" | "env" | "config" | "default"
 
 
 @dataclass(frozen=True)
@@ -157,8 +166,9 @@ class SpeechRequest:
 
 @dataclass(frozen=True)
 class StreamStats:
-    """Timing and byte counters for a completed speech stream."""
+    """Timing and byte counters for a completed or cancelled speech stream."""
 
     total_bytes: int
-    ttfa_ms: int
+    ttfa_ms: int | None
     total_ms: int
+    cancelled: bool = False
