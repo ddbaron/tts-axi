@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -176,13 +177,36 @@ def build_player_command(player_name: str, audio_format: str, sample_rate: int) 
     )
 
 
+def _terminate_process(proc: subprocess.Popen[bytes], *, timeout: float = 1.0) -> None:
+    """Signal a live child process with bounded terminate-to-kill escalation."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            return
+        proc.wait()
+
+
 class SubprocessStreamSink:
     """Streaming audio player backed by a subprocess reading audio from stdin."""
+
+    buffers_until_finish = False
 
     def __init__(self, name: str, cmd: list[str], *, align_pcm: bool) -> None:
         self.name = name
         self._align_pcm = align_pcm
         self._carry = b""
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._finishing = False
         self._closed = False
         try:
             self._proc = subprocess.Popen(
@@ -207,8 +231,11 @@ class SubprocessStreamSink:
         return raw.decode("utf-8", "replace").strip()
 
     def write(self, chunk: bytes) -> None:
-        if not chunk or self._closed:
+        if not chunk:
             return
+        with self._lock:
+            if self._cancelled or self._closed or self._finishing:
+                return
         data = chunk
         if self._align_pcm:
             data = self._carry + chunk
@@ -223,56 +250,74 @@ class SubprocessStreamSink:
         try:
             self._proc.stdin.write(data)
             self._proc.stdin.flush()
-        except (BrokenPipeError, OSError):
+        except (BrokenPipeError, OSError, ValueError):
+            with self._lock:
+                was_cancelled = self._cancelled
+            if was_cancelled:
+                return
             self._proc.wait()
             detail = self._stderr_summary()
             suffix = f": {detail}" if detail else ""
-            self._closed = True
+            with self._lock:
+                self._closed = True
             raise failure(
                 f"Audio playback failed ({self.name} exited {self._proc.returncode}){suffix}.",
                 "Check that an audio output device is available, or use --output FILE.",
             ) from None
 
     def finish(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._proc.stdin is not None:
-            try:
-                self._proc.stdin.close()
-            except OSError:
-                pass
-        code = self._proc.wait()
-        detail = self._stderr_summary()
-        if code != 0:
-            suffix = f": {detail}" if detail else ""
-            raise failure(
-                f"Audio playback failed ({self.name} exited {code}){suffix}.",
-                "Check that an audio output device is available, or use --output FILE.",
-            )
+        with self._lock:
+            if self._cancelled:
+                return
+            if self._closed or self._finishing:
+                return
+            self._finishing = True
+
+        try:
+            if self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.close()
+                except OSError:
+                    pass
+            code = self._proc.wait()
+            with self._lock:
+                self._closed = True
+                was_cancelled = self._cancelled
+            if was_cancelled:
+                return
+            detail = self._stderr_summary()
+            if code != 0:
+                suffix = f": {detail}" if detail else ""
+                raise failure(
+                    f"Audio playback failed ({self.name} exited {code}){suffix}.",
+                    "Check that an audio output device is available, or use --output FILE.",
+                )
+        except BaseException:
+            _terminate_process(self._proc)
+            with self._lock:
+                self._closed = True
+            raise
 
     def abort(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._proc.stdin is not None:
+        with self._lock:
+            self._cancelled = True
+            self._closed = True
+            proc = self._proc
+        # Signal the live child before touching buffered stdin so abort never
+        # blocks behind a concurrent writer.
+        _terminate_process(proc)
+        if proc.stdin is not None:
             try:
-                self._proc.stdin.close()
+                proc.stdin.close()
             except OSError:
                 pass
-        if self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait()
 
 
 class AfplayTempFileSink:
     """macOS afplay fallback for non-PCM formats (buffers to a temp file)."""
 
     name = "afplay"
+    buffers_until_finish = True
 
     def __init__(self, audio_format: str) -> None:
         suffix = f".{audio_format}"
@@ -301,11 +346,28 @@ class AfplayTempFileSink:
                 "Check available disk space and temp directory permissions, "
                 "or use --output FILE to save audio instead.",
             ) from None
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._finishing = False
         self._closed = False
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def _cleanup_temp_file(self) -> None:
+        try:
+            self._file.close()
+        except OSError:
+            pass
+        try:
+            self._path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def write(self, chunk: bytes) -> None:
-        if not chunk or self._closed:
+        if not chunk:
             return
+        with self._lock:
+            if self._cancelled or self._closed or self._finishing:
+                return
         try:
             self._file.write(chunk)
         except OSError as exc:
@@ -317,9 +379,12 @@ class AfplayTempFileSink:
             ) from None
 
     def finish(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        with self._lock:
+            if self._cancelled or self._closed or self._finishing:
+                return
+            self._finishing = True
+
+        proc: subprocess.Popen[bytes] | None = None
         try:
             try:
                 self._file.close()
@@ -329,12 +394,15 @@ class AfplayTempFileSink:
                     "Check available disk space and temp directory permissions, "
                     "or use --output FILE to save audio instead.",
                 ) from None
+
+            with self._lock:
+                if self._cancelled:
+                    return
             try:
-                result = subprocess.run(
+                proc = subprocess.Popen(
                     ["afplay", str(self._path)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
-                    check=False,
                 )
             except OSError as exc:
                 raise failure(
@@ -342,35 +410,55 @@ class AfplayTempFileSink:
                     "Verify afplay is available, use --player ffplay, "
                     "or use --output FILE to save audio instead.",
                 ) from None
-            if result.returncode != 0:
-                detail = result.stderr.decode("utf-8", "replace").strip()
+
+            cancel_immediately = False
+            with self._lock:
+                self._proc = proc
+                if self._cancelled:
+                    cancel_immediately = True
+            if cancel_immediately:
+                _terminate_process(proc)
+                return
+
+            code = proc.wait()
+            stderr_raw = b""
+            if proc.stderr is not None:
+                try:
+                    stderr_raw = proc.stderr.read()
+                except OSError:
+                    stderr_raw = b""
+            with self._lock:
+                was_cancelled = self._cancelled
+            if was_cancelled:
+                return
+            if code != 0:
+                detail = stderr_raw.decode("utf-8", "replace").strip()
                 suffix = f": {detail}" if detail else ""
                 raise failure(
-                    f"Audio playback failed (afplay exited {result.returncode}){suffix}.",
+                    f"Audio playback failed (afplay exited {code}){suffix}.",
                     "Check macOS sound output settings or use --output FILE.",
                 )
+        except BaseException:
+            if proc is not None:
+                _terminate_process(proc)
+            raise
         finally:
-            try:
-                self._file.close()
-            except OSError:
-                pass
-            try:
-                self._path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            with self._lock:
+                self._proc = None
+                self._closed = True
+            self._cleanup_temp_file()
 
     def abort(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            self._file.close()
-        except OSError:
-            pass
-        try:
-            self._path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        with self._lock:
+            self._cancelled = True
+            proc = self._proc
+            finishing = self._finishing
+            if not finishing:
+                self._closed = True
+        if proc is not None:
+            _terminate_process(proc)
+        if not finishing:
+            self._cleanup_temp_file()
 
 
 def open_audio_sink(

@@ -37,11 +37,14 @@ class FakeTTSState:
     speech_error_stall_seconds: float = 0.0
     speech_error_truncate: bool = False
     speech_content_length: int | None = None
+    speech_close_connection: bool = False
     health_status: int = 200
     models_status: int = 200
     required_bearer: str | None = None
     chunk_gate: threading.Event | None = None
     chunk_gate_wait_succeeded: bool | None = None
+    speech_request_received: threading.Event | None = None
+    speech_first_chunk_gate: threading.Event | None = None
     requests: list[RecordedRequest] = field(default_factory=list)
 
 
@@ -131,6 +134,11 @@ class FakeTTSServer:
                         time.sleep(outer.state.speech_error_stall_seconds)
                     return
 
+                if outer.state.speech_request_received is not None:
+                    outer.state.speech_request_received.set()
+                if outer.state.speech_first_chunk_gate is not None:
+                    outer.state.speech_first_chunk_gate.wait(timeout=5.0)
+
                 if outer.state.speech_content_length is not None:
                     payload = b"".join(outer.state.chunks)
                     declared = outer.state.speech_content_length
@@ -148,7 +156,11 @@ class FakeTTSServer:
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Transfer-Encoding", "chunked")
+                if outer.state.speech_close_connection:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                else:
+                    self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 for idx, chunk in enumerate(outer.state.chunks):
                     if idx > 0 and outer.state.chunk_gate is not None:
@@ -157,11 +169,21 @@ class FakeTTSServer:
                         )
                     if idx > 0 and outer.state.chunk_delay > 0:
                         time.sleep(outer.state.chunk_delay)
-                    header = f"{len(chunk):x}\r\n".encode("ascii")
-                    self.wfile.write(header + chunk + b"\r\n")
-                    self.wfile.flush()
-                self.wfile.write(b"0\r\n\r\n")
-                self.wfile.flush()
+                    try:
+                        if outer.state.speech_close_connection:
+                            self.wfile.write(chunk)
+                        else:
+                            header = f"{len(chunk):x}\r\n".encode("ascii")
+                            self.wfile.write(header + chunk + b"\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        return
+                if not outer.state.speech_close_connection:
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        return
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -209,6 +231,35 @@ class RecordingSink:
         self.aborted = True
 
 
+class FakeMicProbe:
+    """Offline MicProbe double for tests without a real microphone."""
+
+    def __init__(
+        self,
+        *,
+        supported: bool = True,
+        active: bool | None = False,
+        sequence: list[bool | None] | None = None,
+    ) -> None:
+        self._supported = supported
+        self._active = active
+        self._sequence = list(sequence) if sequence is not None else None
+        self.supported_calls = 0
+        self.active_calls = 0
+
+    def is_supported(self) -> bool:
+        self.supported_calls += 1
+        return self._supported
+
+    def is_input_active(self) -> bool | None:
+        self.active_calls += 1
+        if self._sequence is not None:
+            if len(self._sequence) > 1:
+                return self._sequence.pop(0)
+            return self._sequence[0]
+        return self._active
+
+
 def invoke_cli(
     argv: list[str],
     *,
@@ -217,6 +268,7 @@ def invoke_cli(
     stdin_isatty: bool = True,
     home: Path | None = None,
     sink_factory: Any = None,
+    mic_probe: Any = None,
 ) -> tuple[int, dict[str, Any] | str, str]:
     """Run tts-axi in-process and decode TOON output (or raw string for --version)."""
     buf = io.BytesIO()
@@ -228,6 +280,7 @@ def invoke_cli(
         stdout_stream=buf,
         home=home,
         sink_factory=sink_factory,
+        mic_probe=FakeMicProbe(supported=True, active=False) if mic_probe is None else mic_probe,
     )
     raw = buf.getvalue().decode("utf-8")
     if len(argv) == 1 and argv[0] in ("--version", "-v", "-V"):

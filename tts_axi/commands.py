@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TextIO
 
-from . import config, player, transport
+from . import config, mic, player, transport
 from .contracts import (
     API_KEY_ENV,
     DEFAULT_FILE_FORMAT,
@@ -178,12 +179,28 @@ def handle_home(
     return doc, ExitCode.OK
 
 
+def _parse_mic_courtesy_switches(cmd: ParsedCommand) -> bool | None:
+    enable = "--mic-courtesy" in cmd.switches
+    disable = "--no-mic-courtesy" in cmd.switches
+    if enable and disable:
+        raise usage_error(
+            "Cannot combine --mic-courtesy and --no-mic-courtesy.",
+            "Pass either --mic-courtesy or --no-mic-courtesy, not both.",
+        )
+    if enable:
+        return True
+    if disable:
+        return False
+    return None
+
+
 def handle_config(
     cmd: ParsedCommand,
     environ: Mapping[str, str],
     *,
     stdin_stream: TextIO,
     home: Path | None = None,
+    mic_probe: mic.MicProbe | None = None,
 ) -> tuple[dict[str, object], ExitCode]:
     """View or update ~/.config/tts-axi/config.json (0600)."""
     set_key = "--api-key-stdin" in cmd.switches
@@ -193,6 +210,7 @@ def handle_config(
             "Cannot combine --api-key-stdin and --clear-api-key.",
             f"Run {PROG} config --api-key-stdin or {PROG} config --clear-api-key separately.",
         )
+    flag_mic_courtesy = _parse_mic_courtesy_switches(cmd)
 
     config_path, stored = config.read_stored_config(environ, home=home)
     updated = dict(stored)
@@ -213,6 +231,13 @@ def handle_config(
     if "--player" in cmd.options:
         updated["player"] = config.validate_player_name(cmd.options["--player"], "--player")
         mutated = True
+    if flag_mic_courtesy is not None:
+        updated["mic_courtesy"] = config.format_mic_courtesy(flag_mic_courtesy)
+        mutated = True
+    if "--mic-quiet-gap" in cmd.options:
+        gap = config.validate_mic_quiet_gap(cmd.options["--mic-quiet-gap"], "--mic-quiet-gap")
+        updated["mic_quiet_gap"] = config.format_mic_quiet_gap(gap)
+        mutated = True
     if set_key:
         raw_key = stdin_stream.read()
         updated["api_key"] = config.validate_api_key(raw_key, "stdin")
@@ -225,6 +250,7 @@ def handle_config(
         config.write_config_file(config_path, updated)
 
     cfg = config.resolve_config(environ, home=home)
+    probe = mic.default_mic_probe() if mic_probe is None else mic_probe
     help_lines = [f"{PROG} doctor", f'{PROG} say "Hello world"']
     if cfg.endpoint is None:
         help_lines.insert(0, f"{PROG} config --endpoint http://127.0.0.1:8083")
@@ -240,6 +266,11 @@ def handle_config(
         "model_source": cfg.model_source,
         "player": cfg.player,
         "player_source": cfg.player_source,
+        "mic_courtesy": cfg.mic_courtesy,
+        "mic_courtesy_source": cfg.mic_courtesy_source,
+        "mic_quiet_gap": cfg.mic_quiet_gap,
+        "mic_quiet_gap_source": cfg.mic_quiet_gap_source,
+        "mic_detection_supported": probe.is_supported(),
         "api_key_configured": cfg.api_key is not None,
         "api_key_source": cfg.api_key.source if cfg.api_key else None,
         "help": help_lines,
@@ -297,9 +328,16 @@ def handle_say(
     stdin_isatty: bool,
     home: Path | None = None,
     sink_factory: SinkFactory = player.open_audio_sink,
+    mic_probe: mic.MicProbe | None = None,
 ) -> tuple[dict[str, object], ExitCode]:
     """Synthesize text and stream it to the local audio device or a file."""
     text = _resolve_input_text(cmd, stdin_stream=stdin_stream, stdin_isatty=stdin_isatty)
+    flag_mic_courtesy = _parse_mic_courtesy_switches(cmd)
+    flag_mic_quiet_gap: float | None = None
+    if "--mic-quiet-gap" in cmd.options:
+        flag_mic_quiet_gap = config.validate_mic_quiet_gap(
+            cmd.options["--mic-quiet-gap"], "--mic-quiet-gap"
+        )
     cfg = config.resolve_config(
         environ,
         flag_endpoint=cmd.options.get("--endpoint"),
@@ -307,6 +345,8 @@ def handle_say(
         flag_model=cmd.options.get("--model"),
         flag_api_key=cmd.options.get("--api-key"),
         flag_player=cmd.options.get("--player"),
+        flag_mic_courtesy=flag_mic_courtesy,
+        flag_mic_quiet_gap=flag_mic_quiet_gap,
         home=home,
     )
     if cfg.endpoint is None:
@@ -382,23 +422,120 @@ def handle_say(
         }
         return doc, ExitCode.OK
 
-    sink = sink_factory(
-        requested_player=cfg.player,
-        audio_format=audio_format,
-        sample_rate=sample_rate,
+    # Validate player availability before entering any unbounded microphone wait.
+    if sink_factory is player.open_audio_sink:
+        player.resolve_audio_player(
+            requested_player=cfg.player,
+            audio_format=audio_format,
+        )
+
+    probe = mic.default_mic_probe() if mic_probe is None else mic_probe
+    courtesy_active = cfg.mic_courtesy and probe.is_supported()
+
+    if not courtesy_active:
+        sink = sink_factory(
+            requested_player=cfg.player,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+        )
+        try:
+            stats = transport.stream_speech(
+                cfg.endpoint,
+                request,
+                api_key=cfg.api_key,
+                timeout=timeout,
+                on_chunk=sink.write,
+            )
+            sink.finish()
+        except BaseException:
+            sink.abort()
+            raise
+
+        doc = {
+            "ok": True,
+            "mode": "play",
+            "endpoint": cfg.endpoint.base_url,
+            "model": cfg.model,
+            "voice": cfg.voice,
+            "format": audio_format,
+            "player": sink.name,
+            "chars": len(text),
+            "bytes": stats.total_bytes,
+            "ttfa_ms": stats.ttfa_ms,
+            "total_ms": stats.total_ms,
+        }
+        return doc, ExitCode.OK
+
+    sink: player.AudioSink | None = None
+    waited_ms = 0
+    cancel_event = threading.Event()
+    interrupt_lock = threading.Lock()
+    http_interrupt: list[Callable[[], None]] = []
+
+    def _on_interrupt_ready(fn: Callable[[], None]) -> None:
+        with interrupt_lock:
+            http_interrupt.append(fn)
+
+    def _on_mic_trigger() -> None:
+        assert sink is not None
+        sink.abort()
+        with interrupt_lock:
+            callbacks = list(http_interrupt)
+        for fn in callbacks:
+            fn()
+
+    watcher = mic.MicWatcher(
+        probe.is_input_active,
+        on_trigger=_on_mic_trigger,
+        cancel_event=cancel_event,
+        armed=False,
     )
+
     try:
+        watcher.start()
+        waited_ms = watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+        sink = sink_factory(
+            requested_player=cfg.player,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+        )
+        buffers_until_finish = bool(getattr(sink, "buffers_until_finish", False))
+        audible_started = False
+
+        def _on_chunk(chunk: bytes) -> None:
+            nonlocal audible_started, waited_ms
+            if not buffers_until_finish and not audible_started:
+                audible_started = True
+                waited_ms += watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+                watcher.arm()
+            if cancel_event.is_set():
+                return
+            assert sink is not None
+            sink.write(chunk)
+
         stats = transport.stream_speech(
             cfg.endpoint,
             request,
             api_key=cfg.api_key,
             timeout=timeout,
-            on_chunk=sink.write,
+            on_chunk=_on_chunk,
+            cancel_event=cancel_event,
+            on_interrupt_ready=_on_interrupt_ready,
         )
+        if not watcher.triggered:
+            if buffers_until_finish:
+                waited_ms += watcher.wait_for_quiet_gap(quiet_gap=cfg.mic_quiet_gap)
+                watcher.arm()
+            sink.finish()
+        completed_naturally = watcher.mark_completed()
+        yielded = watcher.triggered and not completed_naturally
     except BaseException:
-        sink.abort()
+        watcher.stop()
+        if sink is not None:
+            sink.abort()
         raise
-    sink.finish()
+    finally:
+        watcher.stop()
 
     doc = {
         "ok": True,
@@ -413,6 +550,10 @@ def handle_say(
         "ttfa_ms": stats.ttfa_ms,
         "total_ms": stats.total_ms,
     }
+    if waited_ms > 0:
+        doc["waited_for_mic_ms"] = waited_ms
+    if yielded:
+        doc["interrupted_by_mic"] = True
     return doc, ExitCode.OK
 
 
@@ -421,10 +562,12 @@ def handle_doctor(
     environ: Mapping[str, str],
     *,
     home: Path | None = None,
+    mic_probe: mic.MicProbe | None = None,
 ) -> tuple[dict[str, object], ExitCode]:
     """Check configuration, local audio playback capability, and server reachability."""
     offline = "--offline" in cmd.switches
     cfg = config.resolve_config(environ, home=home)
+    probe = mic.default_mic_probe() if mic_probe is None else mic_probe
     players = player.detect_available_players(audio_format=DEFAULT_FORMAT)
 
     problems: list[str] = []
@@ -485,6 +628,9 @@ def handle_doctor(
         "api_key_configured": cfg.api_key is not None,
         "player": selected_player if selected_player is not None else cfg.player,
         "players": players,
+        "mic_courtesy": cfg.mic_courtesy,
+        "mic_quiet_gap": cfg.mic_quiet_gap,
+        "mic_detection_supported": probe.is_supported(),
         "offline": offline,
         "server_reachable": server_reachable,
         "server_detail": server_detail,

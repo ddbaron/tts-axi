@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import toon_format
 
-from tests.conftest import invoke_cli
+from tests.conftest import FakeMicProbe, invoke_cli
 from tts_axi.config import resolve_config, validate_endpoint_url
 from tts_axi.output import REDACTED, encode_document
 
@@ -275,3 +275,152 @@ def test_openai_api_key_only_for_openai_host(tmp_path: Path) -> None:
     )
     assert openai_cfg.api_key is not None
     assert openai_cfg.api_key.value == "sk-openai-only"
+
+
+def test_mic_courtesy_defaults_and_config_output(tmp_path: Path) -> None:
+    cfg = resolve_config({}, home=tmp_path)
+    assert cfg.mic_courtesy is True
+    assert cfg.mic_courtesy_source == "default"
+    assert cfg.mic_quiet_gap == 1.5
+    assert cfg.mic_quiet_gap_source == "default"
+
+    code, doc, _ = invoke_cli(
+        ["config"],
+        home=tmp_path,
+        mic_probe=FakeMicProbe(supported=True),
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["mic_courtesy"] is True
+    assert doc["mic_courtesy_source"] == "default"
+    assert doc["mic_quiet_gap"] == 1.5
+    assert doc["mic_quiet_gap_source"] == "default"
+    assert doc["mic_detection_supported"] is True
+
+    code2, doc2, _ = invoke_cli(
+        ["config"],
+        home=tmp_path,
+        mic_probe=FakeMicProbe(supported=False),
+    )
+    assert code2 == 0
+    assert isinstance(doc2, dict)
+    assert doc2["mic_detection_supported"] is False
+
+
+def test_mic_courtesy_config_persistence_and_precedence(tmp_path: Path) -> None:
+    code, doc, _ = invoke_cli(
+        ["config", "--no-mic-courtesy", "--mic-quiet-gap", "0"],
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["saved"] is True
+    assert doc["mic_courtesy"] is False
+    assert doc["mic_courtesy_source"] == "config"
+    assert doc["mic_quiet_gap"] == 0.0
+    assert doc["mic_quiet_gap_source"] == "config"
+
+    cfg_file = tmp_path / ".config" / "tts-axi" / "config.json"
+    stored = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert stored["mic_courtesy"] == "false"
+    assert stored["mic_quiet_gap"] == "0"
+
+    cfg_from_file = resolve_config({}, home=tmp_path)
+    assert cfg_from_file.mic_courtesy is False
+    assert cfg_from_file.mic_courtesy_source == "config"
+    assert cfg_from_file.mic_quiet_gap == 0.0
+    assert cfg_from_file.mic_quiet_gap_source == "config"
+
+    env = {"TTS_AXI_MIC_COURTESY": "true", "TTS_AXI_MIC_QUIET_GAP": "2.25"}
+    cfg_from_env = resolve_config(env, home=tmp_path)
+    assert cfg_from_env.mic_courtesy is True
+    assert cfg_from_env.mic_courtesy_source == "env"
+    assert cfg_from_env.mic_quiet_gap == 2.25
+    assert cfg_from_env.mic_quiet_gap_source == "env"
+
+    cfg_from_flag = resolve_config(
+        env,
+        flag_mic_courtesy=False,
+        flag_mic_quiet_gap=0.75,
+        home=tmp_path,
+    )
+    assert cfg_from_flag.mic_courtesy is False
+    assert cfg_from_flag.mic_courtesy_source == "flag"
+    assert cfg_from_flag.mic_quiet_gap == 0.75
+    assert cfg_from_flag.mic_quiet_gap_source == "flag"
+
+
+@pytest.mark.parametrize("bad_gap", ["-0.1", "nan", "inf", "-inf", "abc"])
+def test_mic_quiet_gap_flag_validation_errors(tmp_path: Path, bad_gap: str) -> None:
+    code, doc, _ = invoke_cli(["config", "--mic-quiet-gap", bad_gap], home=tmp_path)
+    assert code == 2
+    assert isinstance(doc, dict)
+    assert "mic-quiet-gap" in doc["error"].lower() or "quiet" in doc["error"].lower()
+
+    code2, doc2, _ = invoke_cli(
+        ["say", "--mic-quiet-gap", bad_gap, "hello"],
+        env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:8083"},
+        home=tmp_path,
+    )
+    assert code2 == 2
+    assert isinstance(doc2, dict)
+
+
+def test_mic_courtesy_conflicting_flags_and_invalid_env_or_config(tmp_path: Path) -> None:
+    for argv in (
+        ["config", "--mic-courtesy", "--no-mic-courtesy"],
+        ["say", "--mic-courtesy", "--no-mic-courtesy", "hello"],
+    ):
+        code, doc, _ = invoke_cli(argv, home=tmp_path)
+        assert code == 2
+        assert isinstance(doc, dict)
+        assert "cannot combine" in doc["error"].lower()
+
+    code_env_bool, doc_env_bool, _ = invoke_cli(
+        ["config"],
+        env={"TTS_AXI_MIC_COURTESY": "maybe"},
+        home=tmp_path,
+    )
+    assert code_env_bool == 1
+    assert isinstance(doc_env_bool, dict)
+
+    code_env_gap, doc_env_gap, _ = invoke_cli(
+        ["config"],
+        env={"TTS_AXI_MIC_QUIET_GAP": "nan"},
+        home=tmp_path,
+    )
+    assert code_env_gap == 1
+    assert isinstance(doc_env_gap, dict)
+
+    cfg_dir = tmp_path / ".config" / "tts-axi"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "config.json"
+    cfg_file.write_text('{"mic_courtesy": "maybe"}\n', encoding="utf-8")
+    code_cfg_bool, doc_cfg_bool, _ = invoke_cli(["config"], home=tmp_path)
+    assert code_cfg_bool == 1
+    assert isinstance(doc_cfg_bool, dict)
+
+    cfg_file.write_text('{"mic_quiet_gap": "inf"}\n', encoding="utf-8")
+    code_cfg_gap, doc_cfg_gap, _ = invoke_cli(["config"], home=tmp_path)
+    assert code_cfg_gap == 1
+    assert isinstance(doc_cfg_gap, dict)
+
+
+@pytest.mark.parametrize("raw", ["1", "0", "yes", "no", "on", "off"])
+def test_mic_courtesy_rejects_undocumented_boolean_aliases(tmp_path: Path, raw: str) -> None:
+    code, doc, _ = invoke_cli(
+        ["config"],
+        env={"TTS_AXI_MIC_COURTESY": raw},
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "Invalid mic courtesy value" in doc["error"]
+    assert any("true or false" in line for line in doc["help"])
+
+
+def test_mic_courtesy_boolean_contract_is_case_insensitive(tmp_path: Path) -> None:
+    cfg_true = resolve_config({"TTS_AXI_MIC_COURTESY": "TRUE"}, home=tmp_path)
+    assert cfg_true.mic_courtesy is True
+    cfg_false = resolve_config({"TTS_AXI_MIC_COURTESY": "False"}, home=tmp_path)
+    assert cfg_false.mic_courtesy is False

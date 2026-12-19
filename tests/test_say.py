@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import socket
 import ssl
 import threading
+import time
 from pathlib import Path
 
-from tests.conftest import FakeTTSServer, RecordingSink, invoke_cli
+from tests.conftest import FakeMicProbe, FakeTTSServer, RecordingSink, invoke_cli
+from tts_axi import transport
+from tts_axi.contracts import Endpoint, SpeechRequest
 from tts_axi.transport import _extract_error_detail
 
 
@@ -448,3 +452,441 @@ def test_extract_error_detail_handles_nested_detail_shapes() -> None:
     )
     raw_fallback = json.dumps({"detail": {"code": 400}})
     assert _extract_error_detail(raw_fallback.encode("utf-8")) == raw_fallback
+
+
+def test_say_waits_for_active_mic_and_reports_waited_ms(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    # Active initially, then clears cleanly.
+    probe = FakeMicProbe(supported=True, sequence=[True, False, False, False])
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        [
+            "say",
+            "--endpoint",
+            fake_tts.url,
+            "--mic-quiet-gap",
+            "0.05",
+            "Wait for me",
+        ],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+        mic_probe=probe,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["waited_for_mic_ms"] >= 50
+    assert "interrupted_by_mic" not in doc
+    assert sink.finished is True
+    assert sink.aborted is False
+
+
+def test_say_gates_first_audio_when_mic_opens_during_synthesis(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    request_seen = threading.Event()
+    first_chunk_gate = threading.Event()
+    fake_tts.state.speech_request_received = request_seen
+    fake_tts.state.speech_first_chunk_gate = first_chunk_gate
+    mic_active = threading.Event()
+    mic_observed = threading.Event()
+    closed_at: list[float] = []
+    write_times: list[float] = []
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            if mic_active.is_set():
+                mic_observed.set()
+                return True
+            return False
+
+    class TimedSink(RecordingSink):
+        def write(self, chunk: bytes) -> None:
+            write_times.append(time.monotonic())
+            super().write(chunk)
+
+    def drive_mic() -> None:
+        assert request_seen.wait(timeout=2.0)
+        mic_active.set()
+        assert mic_observed.wait(timeout=2.0)
+        closed_at.append(time.monotonic())
+        mic_active.clear()
+        first_chunk_gate.set()
+
+    driver = threading.Thread(target=drive_mic)
+    driver.start()
+    sink = TimedSink()
+    try:
+        code, doc, _ = invoke_cli(
+            [
+                "say",
+                "--endpoint",
+                fake_tts.url,
+                "--mic-quiet-gap",
+                "0.2",
+                "Gate first chunk",
+            ],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        first_chunk_gate.set()
+        driver.join(timeout=2.0)
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["waited_for_mic_ms"] >= 100
+    assert "interrupted_by_mic" not in doc
+    assert closed_at and write_times
+    assert write_times[0] - closed_at[0] >= 0.2
+    assert sink.finished is True
+
+
+def test_say_afplay_gates_first_audio_before_finish(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    download_gate = threading.Event()
+    fake_tts.state.chunk_gate = download_gate
+    mic_active = threading.Event()
+    mic_observed = threading.Event()
+    chunk1_written = threading.Event()
+    closed_at: list[float] = []
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            if mic_active.is_set():
+                mic_observed.set()
+                return True
+            return False
+
+    class BufferingSink(RecordingSink):
+        buffers_until_finish = True
+
+        def __init__(self) -> None:
+            super().__init__(name="afplay", on_write=lambda _chunk: chunk1_written.set())
+            self.finish_at: float | None = None
+
+        def finish(self) -> None:
+            self.finish_at = time.monotonic()
+            super().finish()
+
+    def drive_mic() -> None:
+        assert chunk1_written.wait(timeout=2.0)
+        mic_active.set()
+        assert mic_observed.wait(timeout=2.0)
+        closed_at.append(time.monotonic())
+        mic_active.clear()
+        download_gate.set()
+
+    driver = threading.Thread(target=drive_mic)
+    driver.start()
+    sink = BufferingSink()
+    try:
+        code, doc, _ = invoke_cli(
+            [
+                "say",
+                "--endpoint",
+                fake_tts.url,
+                "--mic-quiet-gap",
+                "0.2",
+                "Gate afplay",
+            ],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        download_gate.set()
+        driver.join(timeout=2.0)
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["waited_for_mic_ms"] >= 100
+    assert closed_at and sink.finish_at is not None
+    assert sink.finish_at - closed_at[0] >= 0.2
+    assert sink.finished is True
+
+
+def test_say_streaming_yield_wakes_stalled_persistent_http(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    gate = threading.Event()
+    fake_tts.state.chunk_gate = gate
+    fake_tts.state.chunks = [b"\x10\x20" * 32, b"\x30\x40" * 32]
+
+    mic_active = threading.Event()
+    chunk1_written = threading.Event()
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            return mic_active.is_set()
+
+    def on_write(_chunk: bytes) -> None:
+        chunk1_written.set()
+        mic_active.set()
+
+    sink = RecordingSink(on_write=on_write)
+    started = time.monotonic()
+    try:
+        code, doc, _ = invoke_cli(
+            ["say", "--endpoint", fake_tts.url, "--timeout", "30", "Yield mid stream"],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        gate.set()
+    elapsed = time.monotonic() - started
+    assert elapsed < 3.0  # Woke promptly, did not wait for 30s timeout or 5s gate.
+    assert code == 0
+    assert chunk1_written.is_set()
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["mode"] == "play"
+    assert doc["interrupted_by_mic"] is True
+    assert doc["bytes"] == 64
+    assert doc["ttfa_ms"] is not None
+
+
+def test_say_streaming_yield_wakes_stalled_connection_close_http(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    gate = threading.Event()
+    fake_tts.state.chunk_gate = gate
+    fake_tts.state.speech_close_connection = True
+    fake_tts.state.chunks = [b"\x10\x20" * 32, b"\x30\x40" * 32]
+
+    mic_active = threading.Event()
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            return mic_active.is_set()
+
+    sink = RecordingSink(on_write=lambda _chunk: mic_active.set())
+    started = time.monotonic()
+    try:
+        code, doc, _ = invoke_cli(
+            ["say", "--endpoint", fake_tts.url, "--timeout", "30", "Yield on close"],
+            home=tmp_path,
+            sink_factory=lambda **_kwargs: sink,
+            mic_probe=DynamicProbe(),
+        )
+    finally:
+        gate.set()
+    elapsed = time.monotonic() - started
+    assert elapsed < 3.0
+    assert code == 0
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["interrupted_by_mic"] is True
+    assert doc["bytes"] == 64
+
+
+def test_transport_stream_speech_wakes_https_socket_on_cancel(monkeypatch) -> None:
+    """Verify retained socket shutdown wakes a blocked HTTPS/SSL read on cancellation."""
+    client_sock, server_sock = socket.socketpair()
+    chunk1_received = threading.Event()
+    cancel_event = threading.Event()
+    interrupt_cbs = []
+
+    class FakeSSLResponse:
+        status = 200
+        length = None
+
+        def __init__(self, sock: socket.socket) -> None:
+            self._sock = sock
+            self.fp = sock.makefile("rb")
+            self._sent_first = False
+
+        def read1(self, size: int) -> bytes:
+            if not self._sent_first:
+                self._sent_first = True
+                return b"\x01\x02" * 16
+            # Block on the real socket until shutdown(SHUT_RDWR) wakes it.
+            return self._sock.recv(size)
+
+        def close(self) -> None:
+            self.fp.close()
+
+    class FakeHTTPSConnection:
+        def __init__(self, sock: socket.socket) -> None:
+            self.sock: socket.socket | None = sock
+            self._resp: FakeSSLResponse | None = None
+
+        def request(self, *_args, **_kwargs) -> None:
+            return None
+
+        def getresponse(self) -> FakeSSLResponse:
+            assert self.sock is not None
+            resp = FakeSSLResponse(self.sock)
+            # Mimic CPython clearing conn.sock when response.will_close is True.
+            self.sock = None
+            self._resp = resp
+            return resp
+
+        def close(self) -> None:
+            client_sock.close()
+
+    monkeypatch.setattr(
+        "tts_axi.transport._open_connection",
+        lambda *_args, **_kwargs: FakeHTTPSConnection(client_sock),
+    )
+
+    def on_chunk(_data: bytes) -> None:
+        chunk1_received.set()
+
+    def trigger_cancel() -> None:
+        assert chunk1_received.wait(timeout=2.0)
+        cancel_event.set()
+        for fn in interrupt_cbs:
+            fn()
+
+    t = threading.Thread(target=trigger_cancel)
+    t.start()
+    try:
+        endpoint = Endpoint(
+            base_url="https://tts.example",
+            speech_path="/v1/audio/speech",
+            scheme="https",
+            host="tts.example",
+            port=443,
+            base_path="",
+            source="flag",
+        )
+        req = SpeechRequest(text="hi", model="tts-1", voice="alloy", response_format="pcm")
+        stats = transport.stream_speech(
+            endpoint,
+            req,
+            api_key=None,
+            timeout=30.0,
+            on_chunk=on_chunk,
+            cancel_event=cancel_event,
+            on_interrupt_ready=interrupt_cbs.append,
+        )
+    finally:
+        server_sock.close()
+        t.join(timeout=2.0)
+
+    assert stats.cancelled is True
+    assert stats.total_bytes == 32
+    assert stats.ttfa_ms is not None
+
+
+def test_say_drain_yield_toon_outcome(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    mic_active = threading.Event()
+    finish_entered = threading.Event()
+    aborted_event = threading.Event()
+
+    class BlockingDrainSink(RecordingSink):
+        def finish(self) -> None:
+            finish_entered.set()
+            mic_active.set()
+            aborted_event.wait(timeout=2.0)
+
+        def abort(self) -> None:
+            super().abort()
+            aborted_event.set()
+
+    class DynamicProbe:
+        def is_supported(self) -> bool:
+            return True
+
+        def is_input_active(self) -> bool | None:
+            return mic_active.is_set()
+
+    sink = BlockingDrainSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Yield during drain"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+        mic_probe=DynamicProbe(),
+    )
+    assert code == 0
+    assert finish_entered.is_set()
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["interrupted_by_mic"] is True
+    assert doc["bytes"] == sum(len(c) for c in fake_tts.state.chunks)
+
+
+def test_say_no_mic_courtesy_and_output_file_skip_probe(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    probe_flag = FakeMicProbe(supported=True, active=True)
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--no-mic-courtesy", "Speak now"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+        mic_probe=probe_flag,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert probe_flag.active_calls == 0
+
+    probe_file = FakeMicProbe(supported=True, active=True)
+    out_file = tmp_path / "out.mp3"
+    code2, doc2, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--output", str(out_file), "Save now"],
+        home=tmp_path,
+        mic_probe=probe_file,
+    )
+    assert code2 == 0
+    assert isinstance(doc2, dict)
+    assert doc2["mode"] == "file"
+    assert probe_file.active_calls == 0
+    assert probe_file.supported_calls == 0
+
+
+def test_say_unrelated_server_error_not_relabeled_as_mic_yield(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    fake_tts.state.speech_status = 500
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Server fails"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+        mic_probe=FakeMicProbe(supported=True, active=False),
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "HTTP 500" in doc["error"]
+    assert "interrupted_by_mic" not in doc
+
+
+def test_say_non_courtesy_finish_interrupt_aborts_sink(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    class InterruptingSink(RecordingSink):
+        def finish(self) -> None:
+            raise KeyboardInterrupt()
+
+    sink = InterruptingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--no-mic-courtesy", "Interrupt finish"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "Interrupted during speech playback" in doc["error"]
+    assert sink.aborted is True

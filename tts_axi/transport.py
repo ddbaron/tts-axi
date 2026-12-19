@@ -6,8 +6,10 @@ import http.client
 import json
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable
+from typing import Any
 
 from ._version import VERSION
 from .contracts import (
@@ -119,6 +121,15 @@ def _read_chunk(response: http.client.HTTPResponse, size: int = _CHUNK_SIZE) -> 
     return response.read(size)
 
 
+def _shutdown_socket(sock: Any) -> None:
+    shutdown = getattr(sock, "shutdown", None)
+    if callable(shutdown):
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
 def stream_speech(
     endpoint: Endpoint,
     request: SpeechRequest,
@@ -126,6 +137,8 @@ def stream_speech(
     api_key: SecretValue | None,
     timeout: float,
     on_chunk: Callable[[bytes], None],
+    cancel_event: threading.Event | None = None,
+    on_interrupt_ready: Callable[[Callable[[], None]], None] | None = None,
 ) -> StreamStats:
     """POST to /v1/audio/speech and stream audio chunks to ``on_chunk`` as they arrive."""
     body = json.dumps(request.to_payload()).encode("utf-8")
@@ -139,11 +152,47 @@ def stream_speech(
 
     started = time.monotonic()
     conn = _open_connection(endpoint, timeout=timeout)
+    response: http.client.HTTPResponse | None = None
+
+    sock_lock = threading.Lock()
+    active_sock: Any = None
+    interrupted = False
+
+    def _register_sock(sock: Any) -> None:
+        nonlocal active_sock
+        if sock is None:
+            return
+        with sock_lock:
+            active_sock = sock
+            should_shutdown = interrupted
+        if should_shutdown:
+            _shutdown_socket(sock)
+
+    def _interrupt() -> None:
+        nonlocal interrupted
+        with sock_lock:
+            interrupted = True
+            sock = active_sock
+        if sock is not None:
+            _shutdown_socket(sock)
+
+    if on_interrupt_ready is not None:
+        on_interrupt_ready(_interrupt)
+
     try:
         try:
             conn.request("POST", endpoint.speech_path, body=body, headers=headers)
+            # Retain the active socket before getresponse(), because CPython clears
+            # conn.sock when response.will_close is True (e.g. Connection: close / HTTP/1.0).
+            _register_sock(getattr(conn, "sock", None))
             response = conn.getresponse()
+            resp_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+            if resp_sock is not None:
+                _register_sock(resp_sock)
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                total_ms = max(0, int(round((time.monotonic() - started) * 1000)))
+                return StreamStats(total_bytes=0, ttfa_ms=None, total_ms=total_ms, cancelled=True)
             raise _translate_network_error(exc, endpoint) from None
 
         if response.status != 200:
@@ -173,16 +222,31 @@ def stream_speech(
         total_bytes = 0
         ttfa_ms: int | None = None
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             try:
                 chunk = _read_chunk(response, _CHUNK_SIZE)
             except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 raise _translate_network_error(exc, endpoint) from None
             if not chunk:
+                break
+            if cancel_event is not None and cancel_event.is_set():
                 break
             if ttfa_ms is None:
                 ttfa_ms = max(0, int(round((time.monotonic() - started) * 1000)))
             total_bytes += len(chunk)
             on_chunk(chunk)
+
+        if cancel_event is not None and cancel_event.is_set():
+            total_ms = max(0, int(round((time.monotonic() - started) * 1000)))
+            return StreamStats(
+                total_bytes=total_bytes,
+                ttfa_ms=ttfa_ms,
+                total_ms=total_ms,
+                cancelled=True,
+            )
 
         remaining = getattr(response, "length", None)
         if remaining not in (None, 0):
@@ -206,6 +270,13 @@ def stream_speech(
             total_ms=total_ms,
         )
     finally:
+        with sock_lock:
+            active_sock = None
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
         conn.close()
 
 
