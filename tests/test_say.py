@@ -163,6 +163,62 @@ def test_say_server_unreachable(tmp_path: Path) -> None:
     assert doc["help"]
 
 
+def test_say_complete_fixed_length_response_succeeds(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    payload = b"\x05\x06" * 64
+    fake_tts.state.chunks = [payload]
+    fake_tts.state.speech_content_length = len(payload)
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert sink.finished is True
+    assert b"".join(sink.chunks) == payload
+
+
+def test_say_truncated_fixed_length_response_fails(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    payload = b"\x10\x20" * 64
+    fake_tts.state.chunks = [payload]
+    fake_tts.state.speech_content_length = len(payload) + 500
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "incomplete" in doc["error"].lower()
+    assert sink.aborted is True
+    assert sink.finished is False
+
+
+def test_say_truncated_fixed_length_file_output_preserves_target(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    payload = b"\x10\x20" * 64
+    fake_tts.state.chunks = [payload]
+    fake_tts.state.speech_content_length = len(payload) + 500
+    output = tmp_path / "clip.wav"
+    output.write_bytes(b"existing")
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--output", str(output), "Hello"],
+        home=tmp_path,
+    )
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert "incomplete" in doc["error"].lower()
+    assert output.read_bytes() == b"existing"
+
+
 def test_say_error_response_body_timeout_is_translated(
     fake_tts: FakeTTSServer, tmp_path: Path
 ) -> None:

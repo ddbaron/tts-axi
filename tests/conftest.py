@@ -35,6 +35,7 @@ class FakeTTSState:
     speech_status: int = 200
     speech_error_body: bytes = b'{"error": {"message": "synthetic server error"}}'
     speech_error_stall_seconds: float = 0.0
+    speech_content_length: int | None = None
     health_status: int = 200
     models_status: int = 200
     required_bearer: str | None = None
@@ -124,6 +125,21 @@ class FakeTTSServer:
                     self.wfile.flush()
                     if stalling:
                         time.sleep(outer.state.speech_error_stall_seconds)
+                    return
+
+                if outer.state.speech_content_length is not None:
+                    payload = b"".join(outer.state.chunks)
+                    declared = outer.state.speech_content_length
+                    if len(payload) > declared:
+                        payload = payload[:declared]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(declared))
+                    if len(payload) < declared:
+                        self.close_connection = True
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    self.wfile.flush()
                     return
 
                 self.send_response(200)

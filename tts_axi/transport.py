@@ -163,6 +163,14 @@ def stream_speech(
             total_bytes += len(chunk)
             on_chunk(chunk)
 
+        remaining = getattr(response, "length", None)
+        if remaining not in (None, 0):
+            raise failure(
+                f"TTS server at {endpoint.origin} returned an incomplete audio response.",
+                f"Check network connectivity and retry, or run {PROG} doctor "
+                "to inspect the server and any proxies.",
+            )
+
         if total_bytes == 0:
             raise failure(
                 f"TTS server at {endpoint.origin} returned an empty audio response.",
