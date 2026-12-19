@@ -24,12 +24,13 @@ tts-axi doctor
 ```sh
 tts-axi say "Build finished and all checks are green."
 printf '%s\n' "Deployment complete." | tts-axi say
-tts-axi say --voice narrator --speed 1.1 "Tests passed."
+tts-axi say --voice alloy --speed 1.1 "Tests passed."
 tts-axi say --instructions "Speak calmly and clearly." "Summary ready."
 tts-axi say --output summary.mp3 "Saved for later playback."
 ```
 
 - Pass text as a single positional argument, via `--text TEXT`, or via stdin (when piped or with `-`).
+- Typical voices depend on the server: `alloy` for OpenAI-compatible endpoints (default), `af_heart` for Kokoro, or `narrator` for Breeze.
 - Audio streams as soon as the first chunk arrives (`pcm` 24 kHz 16-bit mono by default for local playback).
 - Use `--output PATH` to write audio to a file instead of playing locally (format is inferred from extension unless `--format` is set).
 

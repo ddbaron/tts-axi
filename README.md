@@ -45,9 +45,11 @@ Save your server endpoint, voice, and model to `~/.config/tts-axi/config.json` (
 ```sh
 tts-axi config \
   --endpoint http://127.0.0.1:8083 \
-  --voice narrator \
+  --voice alloy \
   --model tts-1
 ```
+
+Typical voices depend on the server: `alloy` for OpenAI-compatible endpoints, `af_heart` for Kokoro, or `narrator` for Breeze.
 
 If your server requires a Bearer API key, pipe it via stdin so it stays out of shell history and process listings:
 
@@ -72,7 +74,7 @@ echo "Deployment complete." | tts-axi say
 
 # Customize voice, speed, or delivery instructions (when supported by your server)
 tts-axi say \
-  --voice narrator \
+  --voice alloy \
   --speed 1.1 \
   --instructions "Speak calmly and clearly." \
   "All 42 unit tests passed."

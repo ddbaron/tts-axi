@@ -238,7 +238,7 @@ def _root_help_document() -> dict[str, object]:
             f"{CONFIG_PATH_ENV} -- override config file path",
         ],
         "examples": [
-            f"{PROG} config --endpoint http://127.0.0.1:8083 --voice narrator --model tts-1",
+            f"{PROG} config --endpoint http://127.0.0.1:8083 --voice alloy --model tts-1",
             f'{PROG} say "Build finished and all checks are green."',
             f'echo "Deployment complete" | {PROG} say --speed 1.1',
             f'{PROG} say --output summary.mp3 "Saved for later playback."',
@@ -255,7 +255,11 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
             "flags": [
                 "--text TEXT -- text to speak (alternative to positional argument or stdin)",
                 "--endpoint URL -- override OpenAI-compatible server URL",
-                f"--voice NAME -- voice name (default: {DEFAULT_VOICE})",
+                (
+                    f"--voice NAME -- voice name (default: {DEFAULT_VOICE}; "
+                    "typical: alloy for OpenAI-compatible, af_heart for Kokoro, "
+                    "narrator for Breeze)"
+                ),
                 f"--model NAME -- model name (default: {DEFAULT_MODEL})",
                 "--api-key KEY -- optional Bearer API key (prefer config or env var)",
                 "--speed FLOAT -- speech rate multiplier (0.25 to 4.0)",
@@ -272,7 +276,7 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
             "examples": [
                 f'{PROG} say "Hello from the command line."',
                 f'printf "Spoken from stdin" | {PROG} say',
-                f'{PROG} say --voice narrator --instructions "Speak calmly" "All tests passed."',
+                f'{PROG} say --voice alloy --instructions "Speak calmly" "All tests passed."',
                 f'{PROG} say --output clip.wav "Save to WAV file."',
             ],
         }
@@ -281,7 +285,11 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
             "usage": _USAGE["config"],
             "flags": [
                 "--endpoint URL -- save default OpenAI-compatible server URL",
-                "--voice NAME -- save default voice name",
+                (
+                    "--voice NAME -- save default voice name "
+                    "(typical: alloy for OpenAI-compatible, af_heart for Kokoro, "
+                    "narrator for Breeze)"
+                ),
                 "--model NAME -- save default model name",
                 f"--player NAME -- save default audio player ({', '.join(VALID_PLAYERS)})",
                 "--api-key-stdin -- read optional API key from stdin and store with mode 0600",
@@ -289,7 +297,7 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
             ],
             "examples": [
                 f"{PROG} config",
-                f"{PROG} config --endpoint http://127.0.0.1:8083 --voice narrator",
+                f"{PROG} config --endpoint http://127.0.0.1:8083 --voice alloy",
                 f"printf '%s' \"$KEY\" | {PROG} config --api-key-stdin",
             ],
         }
