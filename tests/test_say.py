@@ -201,6 +201,33 @@ def test_say_capped_error_body_does_not_leak_secret_prefix(
     assert bad_key not in raw
 
 
+def test_say_incomplete_error_body_does_not_leak_secret_prefix(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    bad_key = "wrong-secret-key-xyz"
+    payload = (
+        b'{"error": {"message": "Authorization: Bearer '
+        + bad_key[:12].encode("utf-8")
+        + b'"}}'
+    )
+    assert len(payload) < 4096
+    fake_tts.state.speech_status = 401
+    fake_tts.state.speech_error_body = payload
+    fake_tts.state.speech_error_truncate = True
+    sink = RecordingSink()
+    code, doc, raw = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--api-key", bad_key, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "401" in doc["error"]
+    assert bad_key[:8] not in raw
+    assert bad_key not in raw
+
+
 def test_say_tls_failure_is_translated(tmp_path: Path, monkeypatch) -> None:
     class FailingConnection:
         def request(self, *_args, **_kwargs) -> None:

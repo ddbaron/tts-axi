@@ -135,6 +135,51 @@ def test_config_write_completes_partial_writes(tmp_path: Path, monkeypatch) -> N
     }
 
 
+def test_endpoint_source_uses_normalized_kind(tmp_path: Path) -> None:
+    direct = validate_endpoint_url("http://127.0.0.1:8083", "--endpoint")
+    assert direct.source == "flag"
+
+    invoke_cli(
+        ["config", "--endpoint", "http://127.0.0.1:8083"],
+        home=tmp_path,
+    )
+    cfg_file = resolve_config({}, home=tmp_path)
+    assert cfg_file.endpoint is not None
+    assert cfg_file.endpoint.source == "config"
+
+    cfg_env = resolve_config(
+        {"TTS_AXI_ENDPOINT": "http://127.0.0.1:8084"},
+        home=tmp_path,
+    )
+    assert cfg_env.endpoint is not None
+    assert cfg_env.endpoint.source == "env"
+
+    cfg_flag = resolve_config(
+        {"TTS_AXI_ENDPOINT": "http://127.0.0.1:8084"},
+        flag_endpoint="http://127.0.0.1:8085",
+        home=tmp_path,
+    )
+    assert cfg_flag.endpoint is not None
+    assert cfg_flag.endpoint.source == "flag"
+
+    code, doc, _ = invoke_cli(
+        ["config"],
+        env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:8084"},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["endpoint_source"] == "env"
+
+    code2, doc2, _ = invoke_cli(
+        ["config", "--endpoint", "http://127.0.0.1:8086"],
+        home=tmp_path,
+    )
+    assert code2 == 0
+    assert isinstance(doc2, dict)
+    assert doc2["endpoint_source"] == "config"
+
+
 def test_config_clear_api_key(tmp_path: Path) -> None:
     invoke_cli(
         ["config", "--endpoint", "http://127.0.0.1:8083", "--api-key-stdin"],

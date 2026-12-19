@@ -199,7 +199,9 @@ def handle_config(
     mutated = False
 
     if "--endpoint" in cmd.options:
-        ep = config.validate_endpoint_url(cmd.options["--endpoint"], "--endpoint")
+        ep = config.validate_endpoint_url(
+            cmd.options["--endpoint"], "--endpoint", source_kind="flag"
+        )
         updated["endpoint"] = ep.base_url
         mutated = True
     if "--voice" in cmd.options:

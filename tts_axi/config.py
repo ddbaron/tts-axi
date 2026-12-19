@@ -37,6 +37,11 @@ from .contracts import (
 
 _ALLOWED_CONFIG_KEYS = frozenset({"endpoint", "voice", "model", "api_key", "player"})
 _OPENAI_HOST = "api.openai.com"
+_SOURCE_KINDS = {
+    "--endpoint": "flag",
+    ENDPOINT_ENV: "env",
+    "config file": "config",
+}
 
 
 def _has_whitespace_or_controls(value: str) -> bool:
@@ -71,7 +76,9 @@ def display_path(path: Path, home: Path | None = None) -> str:
     return resolved
 
 
-def validate_endpoint_url(raw: str, source: str) -> Endpoint:
+def validate_endpoint_url(
+    raw: str, source: str, *, source_kind: str | None = None
+) -> Endpoint:
     """Validate and normalize an OpenAI-compatible TTS endpoint URL."""
     url = raw.strip()
     if not url or _has_whitespace_or_controls(url) or "?" in url or "#" in url:
@@ -125,7 +132,7 @@ def validate_endpoint_url(raw: str, source: str) -> Endpoint:
         host=parts.hostname,
         port=port,
         base_path=base_path,
-        source=source,
+        source=source_kind or _SOURCE_KINDS.get(source, source),
     )
 
 
@@ -301,11 +308,13 @@ def resolve_config(
     # Endpoint
     endpoint: Endpoint | None = None
     if flag_endpoint is not None:
-        endpoint = validate_endpoint_url(flag_endpoint, "--endpoint")
+        endpoint = validate_endpoint_url(flag_endpoint, "--endpoint", source_kind="flag")
     elif environ.get(ENDPOINT_ENV, "").strip():
-        endpoint = validate_endpoint_url(environ[ENDPOINT_ENV], ENDPOINT_ENV)
+        endpoint = validate_endpoint_url(environ[ENDPOINT_ENV], ENDPOINT_ENV, source_kind="env")
     elif file_data.get("endpoint", "").strip():
-        endpoint = validate_endpoint_url(file_data["endpoint"], "config file")
+        endpoint = validate_endpoint_url(
+            file_data["endpoint"], "config file", source_kind="config"
+        )
 
     # Voice
     if flag_voice is not None:
