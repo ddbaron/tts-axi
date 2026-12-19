@@ -75,6 +75,20 @@ def test_bare_home_not_ready_for_unavailable_configured_player(
     assert doc["ready"] is False
 
 
+def test_missing_api_key_value_does_not_redact_option_tokens(tmp_path: Path) -> None:
+    code, doc, raw = invoke_cli(["say", "--api-key", "--", "hello"], home=tmp_path)
+    assert code == 2
+    assert isinstance(doc, dict)
+    assert "--api-key" in doc["error"]
+    assert "[REDACTED]" not in raw
+
+    code2, doc2, raw2 = invoke_cli(["say", "--api-key", "--text", "hi"], home=tmp_path)
+    assert code2 == 2
+    assert isinstance(doc2, dict)
+    assert "--text" in raw2
+    assert "[REDACTED]" not in raw2
+
+
 def test_unknown_command_and_flags(tmp_path: Path) -> None:
     code, doc, _ = invoke_cli(["bogus"], home=tmp_path)
     assert code == 2

@@ -135,7 +135,11 @@ def stream_speech(
                 error_body = response.read(MAX_ERROR_BODY_BYTES)
             except Exception:
                 error_body = b""
-            detail = _extract_error_detail(error_body)
+            detail = (
+                ""
+                if len(error_body) >= MAX_ERROR_BODY_BYTES
+                else _extract_error_detail(error_body)
+            )
             suffix = f": {detail}" if detail else ""
             if response.status in (401, 403):
                 raise failure(

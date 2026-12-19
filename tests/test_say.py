@@ -174,6 +174,32 @@ def test_say_long_error_detail_straddling_secret_is_redacted(
     assert bad_key[:10] not in raw
 
 
+def test_say_capped_error_body_does_not_leak_secret_prefix(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    bad_key = "wrong-secret-key-xyz"
+    metadata = b'{"error": {"message": "'
+    auth_prefix = b"Authorization: Bearer "
+    filler = b"x" * (4092 - len(metadata) - len(auth_prefix))
+    body = metadata + filler + auth_prefix + bad_key.encode() + b'"}'
+    assert body.index(bad_key.encode()) == 4092
+    assert len(body) > 4096
+    fake_tts.state.speech_status = 401
+    fake_tts.state.speech_error_body = body
+    sink = RecordingSink()
+    code, doc, raw = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--api-key", bad_key, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "401" in doc["error"]
+    assert bad_key[:4] not in raw
+    assert bad_key not in raw
+
+
 def test_say_server_unreachable(tmp_path: Path) -> None:
     sink = RecordingSink()
     code, doc, _ = invoke_cli(

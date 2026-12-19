@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -109,6 +110,31 @@ def test_document_encoding_redacts_secrets_in_values_and_keys() -> None:
     }
 
 
+def test_config_write_completes_partial_writes(tmp_path: Path, monkeypatch) -> None:
+    real_write = os.write
+    calls = 0
+
+    def partial_write(fd: int, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        return real_write(fd, data[:7])
+
+    monkeypatch.setattr("tts_axi.config.os.write", partial_write)
+    code, doc, _ = invoke_cli(
+        ["config", "--endpoint", "http://127.0.0.1:8083", "--voice", "narrator"],
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["saved"] is True
+    assert calls > 1
+    cfg_file = tmp_path / ".config" / "tts-axi" / "config.json"
+    assert json.loads(cfg_file.read_text(encoding="utf-8")) == {
+        "endpoint": "http://127.0.0.1:8083",
+        "voice": "narrator",
+    }
+
+
 def test_config_clear_api_key(tmp_path: Path) -> None:
     invoke_cli(
         ["config", "--endpoint", "http://127.0.0.1:8083", "--api-key-stdin"],
@@ -161,6 +187,34 @@ def test_precedence_flags_over_env_over_config(tmp_path: Path) -> None:
     assert cfg_flag.voice == "from-flag"
     assert cfg_flag.model == "model-flag"
     assert cfg_flag.api_key is not None and cfg_flag.api_key.value == "flag-secret"
+
+
+def test_openai_env_key_overrides_stored_config_key(tmp_path: Path) -> None:
+    invoke_cli(
+        ["config", "--endpoint", "https://api.openai.com/v1", "--api-key-stdin"],
+        stdin_text="stored-key",
+        stdin_isatty=False,
+        home=tmp_path,
+    )
+    cfg = resolve_config({"OPENAI_API_KEY": "env-openai-key"}, home=tmp_path)
+    assert cfg.api_key is not None
+    assert cfg.api_key.value == "env-openai-key"
+    assert cfg.api_key.source == "env"
+
+    cfg_tts = resolve_config(
+        {"TTS_AXI_API_KEY": "tts-env-key", "OPENAI_API_KEY": "env-openai-key"},
+        home=tmp_path,
+    )
+    assert cfg_tts.api_key is not None
+    assert cfg_tts.api_key.value == "tts-env-key"
+
+    cfg_flag = resolve_config(
+        {"OPENAI_API_KEY": "env-openai-key"},
+        flag_api_key="flag-key",
+        home=tmp_path,
+    )
+    assert cfg_flag.api_key is not None
+    assert cfg_flag.api_key.value == "flag-key"
 
 
 def test_openai_api_key_only_for_openai_host(tmp_path: Path) -> None:

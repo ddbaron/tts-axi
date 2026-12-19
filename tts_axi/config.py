@@ -252,7 +252,12 @@ def write_config_file(path: Path, data: Mapping[str, str]) -> None:
         try:
             if os.name == "posix":
                 os.fchmod(fd, 0o600)
-            os.write(fd, payload)
+            offset = 0
+            while offset < len(payload):
+                written = os.write(fd, payload[offset:])
+                if written <= 0:
+                    raise OSError("short write to config file")
+                offset += written
         finally:
             os.close(fd)
         os.replace(tmp_path, path)
@@ -336,8 +341,6 @@ def resolve_config(
         api_key = SecretValue(validate_api_key(flag_api_key, "--api-key"), "flag")
     elif environ.get(API_KEY_ENV, "").strip():
         api_key = SecretValue(validate_api_key(environ[API_KEY_ENV], API_KEY_ENV), "env")
-    elif file_data.get("api_key", "").strip():
-        api_key = SecretValue(validate_api_key(file_data["api_key"], "config file"), "config")
     elif (
         endpoint is not None
         and endpoint.host.lower() == _OPENAI_HOST
@@ -346,6 +349,8 @@ def resolve_config(
         api_key = SecretValue(
             validate_api_key(environ[OPENAI_API_KEY_ENV], OPENAI_API_KEY_ENV), "env"
         )
+    elif file_data.get("api_key", "").strip():
+        api_key = SecretValue(validate_api_key(file_data["api_key"], "config file"), "config")
 
     # Player
     if flag_player is not None:

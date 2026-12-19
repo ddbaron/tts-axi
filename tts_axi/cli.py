@@ -316,7 +316,9 @@ def _extract_flag_secret(argv: Sequence[str]) -> tuple[str, ...]:
             if val:
                 found.append(val)
         elif token == "--api-key" and idx + 1 < len(argv):
-            found.append(argv[idx + 1])
+            value = argv[idx + 1]
+            if value != "--" and not _is_option_token(value):
+                found.append(value)
     return tuple(found)
 
 
