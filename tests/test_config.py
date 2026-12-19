@@ -1,0 +1,136 @@
+"""Tests for config file storage (0600), precedence, URL normalization, and redaction."""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import invoke_cli
+from tts_axi.config import resolve_config, validate_endpoint_url
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_base", "expected_speech"),
+    [
+        ("http://127.0.0.1:8083", "http://127.0.0.1:8083", "/v1/audio/speech"),
+        ("http://127.0.0.1:8083/", "http://127.0.0.1:8083", "/v1/audio/speech"),
+        ("http://127.0.0.1:8083/v1", "http://127.0.0.1:8083", "/v1/audio/speech"),
+        ("http://127.0.0.1:8083/v1/", "http://127.0.0.1:8083", "/v1/audio/speech"),
+        ("http://127.0.0.1:8083/v1/audio/speech", "http://127.0.0.1:8083", "/v1/audio/speech"),
+        ("https://proxy.example.com/tts", "https://proxy.example.com/tts", "/tts/v1/audio/speech"),
+        (
+            "https://proxy.example.com/tts/v1",
+            "https://proxy.example.com/tts",
+            "/tts/v1/audio/speech",
+        ),
+    ],
+)
+def test_endpoint_normalization(raw: str, expected_base: str, expected_speech: str) -> None:
+    ep = validate_endpoint_url(raw, "test")
+    assert ep.base_url == expected_base
+    assert ep.speech_path == expected_speech
+
+
+def test_config_write_permissions_and_redaction(tmp_path: Path) -> None:
+    secret = "sk-super-secret-token-999"
+    code, doc, raw_out = invoke_cli(
+        [
+            "config",
+            "--endpoint",
+            "http://127.0.0.1:8083/v1",
+            "--voice",
+            "narrator",
+            "--model",
+            "breeze-tts-2",
+            "--api-key-stdin",
+        ],
+        stdin_text=secret + "\n",
+        stdin_isatty=False,
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["saved"] is True
+    assert doc["endpoint"] == "http://127.0.0.1:8083"
+    assert doc["voice"] == "narrator"
+    assert doc["model"] == "breeze-tts-2"
+    assert doc["api_key_configured"] is True
+    assert secret not in raw_out
+
+    cfg_file = tmp_path / ".config" / "tts-axi" / "config.json"
+    assert cfg_file.exists()
+    if os.name == "posix":
+        assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(cfg_file.parent.stat().st_mode) == 0o700
+
+
+def test_config_clear_api_key(tmp_path: Path) -> None:
+    invoke_cli(
+        ["config", "--endpoint", "http://127.0.0.1:8083", "--api-key-stdin"],
+        stdin_text="sk-temp-123",
+        stdin_isatty=False,
+        home=tmp_path,
+    )
+    code, doc, _ = invoke_cli(["config", "--clear-api-key"], home=tmp_path)
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["api_key_configured"] is False
+
+
+def test_precedence_flags_over_env_over_config(tmp_path: Path) -> None:
+    invoke_cli(
+        [
+            "config",
+            "--endpoint",
+            "http://127.0.0.1:8081",
+            "--voice",
+            "from-config",
+            "--model",
+            "model-config",
+        ],
+        home=tmp_path,
+    )
+    env = {
+        "TTS_AXI_ENDPOINT": "http://127.0.0.1:8082",
+        "TTS_AXI_VOICE": "from-env",
+        "TTS_AXI_MODEL": "model-env",
+        "TTS_AXI_API_KEY": "env-secret",
+    }
+    cfg_env = resolve_config(env, home=tmp_path)
+    assert cfg_env.endpoint is not None
+    assert cfg_env.endpoint.base_url == "http://127.0.0.1:8082"
+    assert cfg_env.voice == "from-env"
+    assert cfg_env.model == "model-env"
+    assert cfg_env.api_key is not None and cfg_env.api_key.source == "env"
+
+    cfg_flag = resolve_config(
+        env,
+        flag_endpoint="http://127.0.0.1:8083",
+        flag_voice="from-flag",
+        flag_model="model-flag",
+        flag_api_key="flag-secret",
+        home=tmp_path,
+    )
+    assert cfg_flag.endpoint is not None
+    assert cfg_flag.endpoint.base_url == "http://127.0.0.1:8083"
+    assert cfg_flag.voice == "from-flag"
+    assert cfg_flag.model == "model-flag"
+    assert cfg_flag.api_key is not None and cfg_flag.api_key.value == "flag-secret"
+
+
+def test_openai_api_key_only_for_openai_host(tmp_path: Path) -> None:
+    local_cfg = resolve_config(
+        {"TTS_AXI_ENDPOINT": "http://127.0.0.1:8083", "OPENAI_API_KEY": "sk-openai-only"},
+        home=tmp_path,
+    )
+    assert local_cfg.api_key is None
+
+    openai_cfg = resolve_config(
+        {"TTS_AXI_ENDPOINT": "https://api.openai.com/v1", "OPENAI_API_KEY": "sk-openai-only"},
+        home=tmp_path,
+    )
+    assert openai_cfg.api_key is not None
+    assert openai_cfg.api_key.value == "sk-openai-only"

@@ -1,0 +1,129 @@
+# tts-axi
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Agent-ergonomic (AXI) CLI for streaming text-to-speech via any OpenAI-compatible `POST /v1/audio/speech` server.
+
+`tts-axi` streams audio directly to your local speakers as soon as the first chunk arrives (zero external binaries required on macOS via native CoreAudio, with `pw-play`, `paplay`, `aplay`, `ffplay`, and `sox` support on Linux/macOS), or writes audio to a file. It emits compact [TOON](https://toonformat.dev/) output on stdout, redacts API keys everywhere, and translates network, server, and audio device failures into actionable errors.
+
+## Install
+
+Install with `uv` or `pipx` (Python 3.11+ required):
+
+```sh
+uv tool install tts-axi
+```
+
+or with `pipx`:
+
+```sh
+pipx install tts-axi
+```
+
+Or install from a local checkout:
+
+```sh
+git clone https://github.com/ddbaron/tts-axi.git
+cd tts-axi
+uv tool install .
+```
+
+Install the bundled agent skill (optional):
+
+```sh
+npx skills add ddbaron/tts-axi --skill tts-axi
+```
+
+## Quick Start
+
+### 1. Point `tts-axi` at your TTS server
+
+`tts-axi` works with any OpenAI-compatible `/v1/audio/speech` server (such as self-hosted `breeze-server`, Kokoro-FastAPI, NeMo-Speech, or OpenAI's API). No default server is hardcoded.
+
+Save your server endpoint, voice, and model to `~/.config/tts-axi/config.json` (created atomically with `0600` permissions inside a `0700` directory):
+
+```sh
+tts-axi config \
+  --endpoint http://127.0.0.1:8083 \
+  --voice narrator \
+  --model tts-1
+```
+
+If your server requires a Bearer API key, pipe it via stdin so it stays out of shell history and process listings:
+
+```sh
+read -r -s KEY; printf '%s' "$KEY" | tts-axi config --api-key-stdin; unset KEY
+```
+
+Verify configuration, local playback readiness, and server reachability without synthesizing audio:
+
+```sh
+tts-axi doctor
+```
+
+### 2. Speak text
+
+```sh
+# Speak an argument (streams 24 kHz 16-bit mono PCM as soon as first audio arrives)
+tts-axi say "Build finished and all checks are green."
+
+# Speak from stdin
+echo "Deployment complete." | tts-axi say
+
+# Customize voice, speed, or delivery instructions (when supported by your server)
+tts-axi say \
+  --voice narrator \
+  --speed 1.1 \
+  --instructions "Speak calmly and clearly." \
+  "All 42 unit tests passed."
+
+# Write audio to a file instead of playing locally (format inferred from extension)
+tts-axi say --output summary.mp3 "Saved for later playback."
+tts-axi say --output summary.wav "Saved as WAV."
+```
+
+## Configuration
+
+Precedence per field: **CLI flags > environment variables > `~/.config/tts-axi/config.json` > defaults**.
+
+### Environment variables
+
+- `TTS_AXI_ENDPOINT` - Base URL of an OpenAI-compatible TTS server (e.g. `http://127.0.0.1:8083`, `http://tts.example.local:8083/v1`, or `https://api.openai.com/v1`). Trailing `/v1` or `/v1/audio/speech` suffixes are normalized automatically.
+- `TTS_AXI_VOICE` - Default voice name (default: `alloy`).
+- `TTS_AXI_MODEL` - Default model name (default: `tts-1`).
+- `TTS_AXI_API_KEY` - Optional Bearer API key sent to the configured endpoint.
+- `OPENAI_API_KEY` - Used automatically **only** when the endpoint host is `api.openai.com` (never sent to self-hosted endpoints).
+- `TTS_AXI_PLAYER` - Audio player backend override (`auto`, `coreaudio`, `ffplay`, `sox`, `pw-play`, `paplay`, `aplay`, `afplay`).
+- `TTS_AXI_CONFIG` - Override config file path (default: `$XDG_CONFIG_HOME/tts-axi/config.json` or `~/.config/tts-axi/config.json`).
+
+API keys are never printed in stdout, stderr, errors, or `doctor` output.
+
+## Local Audio Playback
+
+- **macOS:** Uses built-in **CoreAudio** (`AudioToolbox.framework` `AudioQueue`) for zero-dependency low-latency PCM streaming, falling back to `ffplay` or `sox` (`play`). Non-PCM formats (`mp3`, `wav`, etc.) stream via `ffplay`/`sox` or play via built-in `afplay`.
+- **Linux:** Auto-detects standard streaming players in order: `pw-play` (PipeWire), `paplay` (PulseAudio), `aplay` (ALSA), `ffplay` (FFmpeg), and `play` (SoX).
+- Use `--output PATH` on headless machines without an audio device.
+
+## Output and Exit Codes
+
+- **stdout:** Compact TOON document (or bare version string for `--version`, `-v`, `-V`). `say` reports `ok`, `mode`, `endpoint`, `model`, `voice`, `format`, `chars`, `bytes`, `ttfa_ms` (time to first audio byte), and `total_ms`.
+- **stderr:** Empty on normal operation.
+- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, and `server_reachable`.
+- **Exit codes:** `0` success, `1` configuration/network/server/playback failure, `2` usage error or empty input.
+
+## Development
+
+```sh
+uv venv .venv
+uv pip install --python .venv/bin/python -r requirements-dev.txt -e .
+.venv/bin/pytest -q
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+.venv/bin/python scripts/check_line_counts.py
+.venv/bin/python -m build
+.venv/bin/twine check dist/*
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

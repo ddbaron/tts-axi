@@ -1,0 +1,81 @@
+"""Offline tests for `tts-axi doctor`."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from tests.conftest import FakeTTSServer, invoke_cli
+
+
+def test_doctor_healthy_online(fake_tts: FakeTTSServer, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor"],
+        env={"TTS_AXI_ENDPOINT": fake_tts.url},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["problem_count"] == 0
+    assert doc["server_reachable"] is True
+
+
+def test_doctor_falls_back_to_v1_models(
+    fake_tts: FakeTTSServer, tmp_path: Path, monkeypatch
+) -> None:
+    fake_tts.state.health_status = 404
+    fake_tts.state.models_status = 200
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor"],
+        env={"TTS_AXI_ENDPOINT": fake_tts.url},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["server_reachable"] is True
+    assert "/v1/models" in str(doc["server_detail"])
+
+
+def test_doctor_offline_skips_network(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: ["ffplay"],
+    )
+    code, doc, _ = invoke_cli(
+        ["doctor", "--offline"],
+        env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:1"},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["offline"] is True
+    assert doc["server_reachable"] is None
+    assert doc["problem_count"] == 0
+
+
+def test_doctor_reports_problems(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tts_axi.player.detect_available_players",
+        lambda **_kwargs: [],
+    )
+    cfg_dir = tmp_path / ".config" / "tts-axi"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "config.json"
+    cfg_file.write_text('{"voice": "narrator"}\n', encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(cfg_file, 0o644)
+
+    code, doc, _ = invoke_cli(["doctor", "--offline"], home=tmp_path)
+    assert code == 1
+    assert isinstance(doc, dict)
+    assert doc["ok"] is False
+    assert doc["problem_count"] >= 2

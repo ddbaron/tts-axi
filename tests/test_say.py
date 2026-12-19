@@ -1,0 +1,174 @@
+"""Offline tests for `tts-axi say` streaming playback, file output, and error handling."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from tests.conftest import FakeTTSServer, RecordingSink, invoke_cli
+
+
+def test_say_streams_first_chunk_before_response_finishes(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    """Verify chunk 1 reaches the audio sink BEFORE the server is allowed to send chunk 2."""
+    gate = threading.Event()
+    fake_tts.state.chunk_gate = gate
+    fake_tts.state.chunks = [b"\x10\x20" * 32, b"\x30\x40" * 32]
+
+    first_chunk_seen = threading.Event()
+    sink = RecordingSink(on_write=lambda _chunk: (first_chunk_seen.set(), gate.set()))
+
+    code, doc, _ = invoke_cli(
+        [
+            "say",
+            "--endpoint",
+            fake_tts.url,
+            "--voice",
+            "narrator",
+            "--model",
+            "breeze-tts-2",
+            "--speed",
+            "1.15",
+            "--instructions",
+            "Speak clearly",
+            "Hello streaming world",
+        ],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 0
+    assert first_chunk_seen.is_set()
+    assert sink.finished is True
+    assert sink.aborted is False
+    assert b"".join(sink.chunks) == b"\x10\x20" * 32 + b"\x30\x40" * 32
+
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    assert doc["mode"] == "play"
+    assert doc["player"] == "fake-player"
+    assert doc["bytes"] == 128
+    assert doc["chars"] == len("Hello streaming world")
+    assert doc["ttfa_ms"] >= 0
+
+    req = fake_tts.state.requests[-1]
+    assert req.path == "/v1/audio/speech"
+    assert req.body == {
+        "model": "breeze-tts-2",
+        "input": "Hello streaming world",
+        "voice": "narrator",
+        "response_format": "pcm",
+        "speed": 1.15,
+        "instructions": "Speak clearly",
+    }
+
+
+def test_say_reads_from_stdin_and_omits_optional_fields(
+    fake_tts: FakeTTSServer, tmp_path: Path
+) -> None:
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say"],
+        env={"TTS_AXI_ENDPOINT": fake_tts.url},
+        stdin_text="Spoken from stdin\n",
+        stdin_isatty=False,
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["ok"] is True
+    req = fake_tts.state.requests[-1]
+    assert req.body == {
+        "model": "tts-1",
+        "input": "Spoken from stdin",
+        "voice": "alloy",
+        "response_format": "pcm",
+    }
+
+
+def test_say_writes_to_file_and_infers_format(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    out_file = tmp_path / "nested" / "clip.wav"
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--output", str(out_file), "Save this audio"],
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert doc["mode"] == "file"
+    assert doc["format"] == "wav"
+    assert out_file.exists()
+    assert out_file.read_bytes() == b"".join(fake_tts.state.chunks)
+    assert fake_tts.state.requests[-1].body["response_format"] == "wav"  # type: ignore[index]
+
+
+def test_say_empty_and_missing_input_errors(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    code1, doc1, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url],
+        stdin_isatty=True,
+        home=tmp_path,
+    )
+    assert code1 == 2
+    assert isinstance(doc1, dict)
+    assert "No text provided" in doc1["error"]
+
+    code2, doc2, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "   \n  "],
+        home=tmp_path,
+    )
+    assert code2 == 2
+    assert isinstance(doc2, dict)
+    assert "empty" in doc2["error"].lower()
+
+    code3, doc3, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--text", "a", "b"],
+        home=tmp_path,
+    )
+    assert code3 == 2
+    assert isinstance(doc3, dict)
+    assert "not both" in doc3["error"]
+
+
+def test_say_server_errors_and_secret_redaction(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    fake_tts.state.required_bearer = "expected-key"
+    bad_key = "wrong-secret-key-xyz"
+    sink = RecordingSink()
+    code, doc, raw = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "--api-key", bad_key, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert sink.finished is False
+    assert isinstance(doc, dict)
+    assert "401" in doc["error"]
+    assert bad_key not in raw
+
+
+def test_say_server_unreachable(tmp_path: Path) -> None:
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", "http://127.0.0.1:1", "--timeout", "1", "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert doc["error"]
+    assert doc["help"]
+
+
+def test_say_empty_audio_response_fails(fake_tts: FakeTTSServer, tmp_path: Path) -> None:
+    fake_tts.state.chunks = []
+    sink = RecordingSink()
+    code, doc, _ = invoke_cli(
+        ["say", "--endpoint", fake_tts.url, "Hello"],
+        home=tmp_path,
+        sink_factory=lambda **_kwargs: sink,
+    )
+    assert code == 1
+    assert sink.aborted is True
+    assert isinstance(doc, dict)
+    assert "empty audio" in doc["error"].lower()
