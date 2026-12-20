@@ -6,7 +6,7 @@ Agent-ergonomic (AXI) CLI for streaming text-to-speech via any OpenAI-compatible
 
 `tts-axi` streams audio directly to your local speakers as soon as the first chunk arrives (zero external binaries required on macOS via native CoreAudio, with `pw-play`, `paplay`, `aplay`, `ffplay`, and `sox` support on Linux/macOS), or writes audio to a file. It emits compact [TOON](https://toonformat.dev/) output on stdout, redacts API keys everywhere, and translates network, server, and audio device failures into actionable errors.
 
-Agents load the bundled skill at `.agents/skills/tts-axi/SKILL.md` when a task calls for speaking text aloud or saving audio. Bare `tts-axi` shows local readiness and next steps without a network request. For session-start readiness, opt in to the Claude Code, Codex, or OpenCode integration.
+Agents load the bundled skill at `.agents/skills/tts-axi/SKILL.md` when a task calls for speaking text aloud or saving audio. Bare `tts-axi` starts with its `bin` path and one-line `description`, then local readiness and next steps, without a network request. For session-start readiness, opt in to the Claude Code, Codex, or OpenCode integration.
 
 ## Install
 
@@ -155,7 +155,7 @@ tts-axi config --no-mic-courtesy
 - **stdout:** Compact TOON document (or bare version string for `--version`, `-v`, `-V`). `say` reports `ok`, `mode`, `endpoint`, `model`, `voice`, `format`, `chars`, `bytes`, `ttfa_ms` (time to first audio byte), and `total_ms` (plus `waited_for_mic_ms` when it waited for the mic, and `interrupted_by_mic: true` when playback yielded to the mic).
 - **stderr:** Empty on normal operation.
 - **Next steps:** Responses with follow-up commands include a `help` array, including errors.
-- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, `mic_courtesy`, `mic_quiet_gap`, `mic_detection_supported`, and `server_reachable`. `context` reports only the endpoint origin; `config`, `doctor`, and `say` report the configured endpoint URL.
+- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, `mic_courtesy`, `mic_quiet_gap`, `mic_detection_supported`, and `server_reachable`. `context` reports only the endpoint origin; `config`, `doctor`, `say`, and bare `tts-axi` report the configured endpoint URL.
 - **Exit codes:** `0` success, `1` configuration/network/server/playback failure, `2` usage error (including invalid flag values) or empty input.
 
 ## Development
