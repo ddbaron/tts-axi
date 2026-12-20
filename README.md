@@ -6,6 +6,8 @@ Agent-ergonomic (AXI) CLI for streaming text-to-speech via any OpenAI-compatible
 
 `tts-axi` streams audio directly to your local speakers as soon as the first chunk arrives (zero external binaries required on macOS via native CoreAudio, with `pw-play`, `paplay`, `aplay`, `ffplay`, and `sox` support on Linux/macOS), or writes audio to a file. It emits compact [TOON](https://toonformat.dev/) output on stdout, redacts API keys everywhere, and translates network, server, and audio device failures into actionable errors.
 
+Agents load the bundled skill at `.agents/skills/tts-axi/SKILL.md` when a task calls for speaking text aloud or saving audio. Bare `tts-axi` shows local readiness and next steps without a network request. For session-start readiness, opt in to the Claude Code, Codex, or OpenCode integration.
+
 ## Install
 
 Install with `uv` or `pipx` (Python 3.11+ required). Stable releases are published to PyPI:
@@ -20,23 +22,38 @@ or with `pipx`:
 pipx install tts-axi
 ```
 
-Or install the pinned `v0.1.1` release directly from GitHub:
+Or install the pinned `v0.1.2` release directly from GitHub:
 
 ```sh
-uv tool install 'git+https://github.com/ddbaron/tts-axi@v0.1.1'
+uv tool install 'git+https://github.com/ddbaron/tts-axi@v0.1.2'
 ```
 
 or with `pipx`:
 
 ```sh
-pipx install 'git+https://github.com/ddbaron/tts-axi@v0.1.1'
+pipx install 'git+https://github.com/ddbaron/tts-axi@v0.1.2'
 ```
 
 Install the agent skill (optional):
 
 ```sh
-npx skills add https://github.com/ddbaron/tts-axi/tree/v0.1.1/.agents/skills/tts-axi --skill tts-axi
+npx skills add https://github.com/ddbaron/tts-axi/tree/v0.1.2/.agents/skills/tts-axi --skill tts-axi
 ```
+
+## Session-start readiness
+
+Run from your project root to opt in for the current project. Add `--user` to use user-level settings.
+
+```sh
+tts-axi setup hooks --dry-run
+tts-axi setup hooks
+tts-axi setup hooks --status
+tts-axi setup hooks --uninstall
+```
+
+The installer adds only the `tts-axi` integration: a `SessionStart` hook in Claude Code's `.claude/settings.json`, a `SessionStart` hook in Codex's `.codex/hooks.json`, and a managed plugin at OpenCode's `.opencode/plugins/tts-axi.js`. With `--user`, the same files live under `~/.claude`, `~/.codex`, and OpenCode's config directory: `OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` override the Claude Code and Codex locations. Run the install command again to repair a moved executable or a stale plugin. An unchanged install reports `changed: false`. An unmanaged file at the OpenCode plugin path is reported as `conflict` by `--status`, refused by install, and left untouched by `--uninstall`. In Codex, review and trust the new or repaired definition through `/hooks`. Current Codex enables hooks by default. If you disabled hooks, enable `[features].hooks` in Codex first. Restart OpenCode after an install or repair so it loads the plugin. With `--user`, symlinked configuration files and directories are followed and updated in place, so dotfile-managed configs work. Project-scope setup refuses a symlinked target and leaves it untouched.
+
+`tts-axi context` is the command run at session start. It emits one compact TOON block with configuration status, endpoint origin, voice, local player availability, and readiness. With an endpoint configured, it probes server reachability with a two-second budget and exits `0` even if the server is unavailable. The probe never synthesizes speech or plays audio.
 
 ## Quick Start
 
@@ -137,8 +154,9 @@ tts-axi config --no-mic-courtesy
 
 - **stdout:** Compact TOON document (or bare version string for `--version`, `-v`, `-V`). `say` reports `ok`, `mode`, `endpoint`, `model`, `voice`, `format`, `chars`, `bytes`, `ttfa_ms` (time to first audio byte), and `total_ms` (plus `waited_for_mic_ms` when it waited for the mic, and `interrupted_by_mic: true` when playback yielded to the mic).
 - **stderr:** Empty on normal operation.
-- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, `mic_courtesy`, `mic_quiet_gap`, `mic_detection_supported`, and `server_reachable`.
-- **Exit codes:** `0` success, `1` configuration/network/server/playback failure, `2` usage error or empty input.
+- **Next steps:** Responses with follow-up commands include a `help` array, including errors.
+- **Diagnostics:** `doctor` reports `problem_count` (including `0`), `problems[]`, detected `players[]`, `mic_courtesy`, `mic_quiet_gap`, `mic_detection_supported`, and `server_reachable`. `context` reports only the endpoint origin; `config`, `doctor`, and `say` report the configured endpoint URL.
+- **Exit codes:** `0` success, `1` configuration/network/server/playback failure, `2` usage error (including invalid flag values) or empty input.
 
 ## Development
 

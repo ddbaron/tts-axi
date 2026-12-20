@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -40,6 +43,7 @@ class FakeTTSState:
     speech_close_connection: bool = False
     health_status: int = 200
     models_status: int = 200
+    get_delay: float = 0.0
     required_bearer: str | None = None
     chunk_gate: threading.Event | None = None
     chunk_gate_wait_succeeded: bool | None = None
@@ -71,6 +75,8 @@ class FakeTTSServer:
                 outer.state.requests.append(
                     RecordedRequest("GET", self.path, dict(self.headers), None)
                 )
+                if outer.state.get_delay > 0:
+                    time.sleep(outer.state.get_delay)
                 if not self._check_auth():
                     payload = b'{"error": {"message": "unauthorized"}}'
                     self.send_response(401)
@@ -288,3 +294,42 @@ def invoke_cli(
     decoded = toon_format.decode(raw)
     assert isinstance(decoded, dict)
     return code, decoded, raw
+
+
+def decode_toon(text: str) -> dict[str, Any]:
+    decoded = toon_format.decode(text)
+    assert isinstance(decoded, dict), f"Expected TOON mapping, got {type(decoded)}: {decoded!r}"
+    return decoded
+
+
+def _hook_environment(tmp_path: Path) -> tuple[Path, Path, dict[str, str], Path]:
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "HOME": str(home),
+        "PATH": os.defpath,
+        "TTS_AXI_CONFIG": str(home / "config.json"),
+    }
+    return project, home, env, Path(sys.executable).with_name("tts-axi")
+
+
+def _setup(
+    executable: Path,
+    project: Path,
+    env: dict[str, str],
+    *args: str,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        [str(executable), "setup", "hooks", *args],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if check:
+        assert proc.returncode == 0, proc.stdout
+    return proc

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -140,13 +141,38 @@ def _resolve_input_text(
     return text
 
 
+def executable_path(*, home: Path | None = None) -> str:
+    path = os.path.abspath(sys.argv[0])
+    return config.display_path(Path(path), home=home)
+
+
 def handle_home(
     environ: Mapping[str, str],
     *,
     home: Path | None = None,
 ) -> tuple[dict[str, object], ExitCode]:
     """Local-only orientation view (no network request)."""
-    cfg = config.resolve_config(environ, home=home)
+    doc: dict[str, object] = {
+        "bin": executable_path(home=home),
+        "description": (
+            "Speak text aloud or save synthesized audio via OpenAI-compatible TTS endpoints."
+        ),
+    }
+    try:
+        cfg = config.resolve_config(environ, home=home)
+    except CliError as err:
+        doc["ready"] = False
+        doc["config"] = {
+            "status": "invalid",
+            "detail": err.message,
+        }
+        doc["help"] = [
+            err.help_line,
+            f"{PROG} doctor --offline",
+            f"{PROG} config --help",
+        ]
+        return doc, ExitCode.OK
+
     players = player.detect_available_players(audio_format=DEFAULT_FORMAT)
     try:
         player.resolve_audio_player(
@@ -166,16 +192,18 @@ def handle_home(
     help_lines.append(f"{PROG} doctor")
     help_lines.append(f"{PROG} --help")
 
-    doc: dict[str, object] = {
-        "ready": ready,
-        "endpoint": cfg.endpoint.base_url if cfg.endpoint else None,
-        "voice": cfg.voice,
-        "model": cfg.model,
-        "api_key_configured": cfg.api_key is not None,
-        "players": players,
-        "config_path": config.display_path(cfg.config_path, home=home),
-        "help": help_lines,
-    }
+    doc.update(
+        {
+            "ready": ready,
+            "endpoint": cfg.endpoint.base_url if cfg.endpoint else None,
+            "voice": cfg.voice,
+            "model": cfg.model,
+            "api_key_configured": cfg.api_key is not None,
+            "players": players,
+            "config_path": config.display_path(cfg.config_path, home=home),
+            "help": help_lines,
+        }
+    )
     return doc, ExitCode.OK
 
 
