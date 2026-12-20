@@ -8,7 +8,7 @@ Agent-ergonomic (AXI) CLI for streaming text-to-speech via any OpenAI-compatible
 
 ## Install
 
-Install with `uv` or `pipx` (Python 3.11+ required):
+Install with `uv` or `pipx` (Python 3.11+ required). Stable releases are published to PyPI:
 
 ```sh
 uv tool install tts-axi
@@ -20,18 +20,22 @@ or with `pipx`:
 pipx install tts-axi
 ```
 
-Or install from a local checkout:
+Or install the pinned `v0.1.1` release directly from GitHub:
 
 ```sh
-git clone https://github.com/ddbaron/tts-axi.git
-cd tts-axi
-uv tool install .
+uv tool install 'git+https://github.com/ddbaron/tts-axi@v0.1.1'
 ```
 
-Install the bundled agent skill (optional):
+or with `pipx`:
 
 ```sh
-npx skills add ddbaron/tts-axi --skill tts-axi
+pipx install 'git+https://github.com/ddbaron/tts-axi@v0.1.1'
+```
+
+Install the agent skill (optional):
+
+```sh
+npx skills add https://github.com/ddbaron/tts-axi/tree/v0.1.1/.agents/skills/tts-axi --skill tts-axi
 ```
 
 ## Quick Start
