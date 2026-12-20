@@ -1,6 +1,6 @@
 # tts-axi
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/tts-axi)](https://pypi.org/project/tts-axi/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Agent-ergonomic (AXI) CLI for streaming text-to-speech via any OpenAI-compatible `POST /v1/audio/speech` server.
 
@@ -10,7 +10,7 @@ Agents load the bundled skill at `.agents/skills/tts-axi/SKILL.md` when a task c
 
 ## Install
 
-Install with `uv` or `pipx` (Python 3.11+ required). Stable releases are published to PyPI:
+Install with `uv` or `pipx` (Python 3.11+ required). Stable releases are published to [PyPI](https://pypi.org/project/tts-axi/):
 
 ```sh
 uv tool install tts-axi
