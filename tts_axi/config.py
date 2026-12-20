@@ -87,9 +87,10 @@ def display_path(path: Path, home: Path | None = None) -> str:
 
 def validate_endpoint_url(raw: str, source: str, *, source_kind: str | None = None) -> Endpoint:
     """Validate and normalize an OpenAI-compatible TTS endpoint URL."""
+    err_fn = usage_error if source.startswith("--") else failure
     url = raw.strip()
     if not url or _has_whitespace_or_controls(url) or "?" in url or "#" in url:
-        raise failure(
+        raise err_fn(
             f"Endpoint URL from {source} is invalid.",
             "Use an http:// or https:// URL without query or fragment, "
             "for example http://127.0.0.1:8083 or https://api.openai.com/v1.",
@@ -98,24 +99,24 @@ def validate_endpoint_url(raw: str, source: str, *, source_kind: str | None = No
         parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError:
-        raise failure(
+        raise err_fn(
             f"Endpoint URL from {source} is invalid.",
             "Use a valid URL such as http://127.0.0.1:8083 or https://api.openai.com/v1.",
         ) from None
 
     scheme = parts.scheme.lower()
     if scheme not in ("https", "http"):
-        raise failure(
+        raise err_fn(
             f"Endpoint URL from {source} must use http:// or https://.",
             "Set a valid TTS endpoint URL, for example http://127.0.0.1:8083.",
         )
     if not parts.netloc or "@" in parts.netloc or not parts.hostname:
-        raise failure(
+        raise err_fn(
             f"Endpoint URL from {source} must include a host and no username or password.",
             "Use a clean URL such as http://127.0.0.1:8083.",
         )
     if port is not None and not 1 <= port <= 65535:
-        raise failure(
+        raise err_fn(
             f"Endpoint URL from {source} has an invalid port.",
             "Use a port between 1 and 65535, for example http://127.0.0.1:8083.",
         )
@@ -145,9 +146,10 @@ def validate_endpoint_url(raw: str, source: str, *, source_kind: str | None = No
 
 def validate_token_field(raw: str, field_name: str, source: str) -> str:
     """Validate a non-empty identifier such as voice or model."""
+    err_fn = usage_error if source.startswith("--") else failure
     value = raw.strip()
     if not value or _has_controls(value):
-        raise failure(
+        raise err_fn(
             f"Invalid {field_name} value from {source}.",
             f"Provide a non-empty {field_name} name without control characters.",
         )
@@ -156,14 +158,15 @@ def validate_token_field(raw: str, field_name: str, source: str) -> str:
 
 def validate_api_key(raw: str, source: str) -> str:
     """Validate an API key without echoing it in errors."""
+    err_fn = usage_error if source.startswith("--") else failure
     key = raw.strip()
     if not key:
-        raise failure(
+        raise err_fn(
             f"API key from {source} is empty.",
             f"Provide a non-empty key via {PROG} config --api-key-stdin or {API_KEY_ENV}.",
         )
     if _has_whitespace_or_controls(key):
-        raise failure(
+        raise err_fn(
             f"API key from {source} contains invalid whitespace or control characters.",
             f"Check your API key value and update it with {PROG} config --api-key-stdin.",
         )
@@ -172,9 +175,10 @@ def validate_api_key(raw: str, source: str) -> str:
 
 def validate_player_name(raw: str, source: str) -> str:
     """Validate an audio player backend name."""
+    err_fn = usage_error if source.startswith("--") else failure
     value = raw.strip().lower()
     if value not in VALID_PLAYERS:
-        raise failure(
+        raise err_fn(
             f"Unsupported audio player from {source}: {value}.",
             f"Valid players: {', '.join(VALID_PLAYERS)}.",
         )

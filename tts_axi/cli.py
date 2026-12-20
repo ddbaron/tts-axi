@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
-from . import commands, config, mic, output
+from . import commands, config, hooks, mic, output
 from ._version import VERSION
 from .contracts import (
     API_KEY_ENV,
@@ -36,7 +36,7 @@ from .contracts import (
 
 _VERSION_FLAGS = ("--version", "-v", "-V")
 _ROOT_FLAGS = ("--help", "--version", "-v", "-V")
-_COMMANDS = ("say", "config", "doctor")
+_COMMANDS = ("say", "config", "doctor", "setup", "context")
 
 _VALUE_FLAGS: dict[str, tuple[str, ...]] = {
     "say": (
@@ -56,6 +56,8 @@ _VALUE_FLAGS: dict[str, tuple[str, ...]] = {
     ),
     "config": ("--endpoint", "--voice", "--model", "--player", "--mic-quiet-gap"),
     "doctor": (),
+    "setup": (),
+    "context": (),
 }
 
 _SWITCH_FLAGS: dict[str, frozenset[str]] = {
@@ -64,12 +66,16 @@ _SWITCH_FLAGS: dict[str, frozenset[str]] = {
         {"--api-key-stdin", "--clear-api-key", "--mic-courtesy", "--no-mic-courtesy"}
     ),
     "doctor": frozenset({"--offline"}),
+    "setup": frozenset({"--project", "--user", "--dry-run", "--status", "--uninstall"}),
+    "context": frozenset(),
 }
 
 _MAX_POSITIONALS: dict[str, int] = {
     "say": 1,
     "config": 0,
     "doctor": 0,
+    "setup": 1,
+    "context": 0,
 }
 
 _USAGE: dict[str, str] = {
@@ -86,6 +92,8 @@ _USAGE: dict[str, str] = {
         f"[--api-key-stdin | --clear-api-key]"
     ),
     "doctor": f"{PROG} doctor [--offline]",
+    "setup": f"{PROG} setup hooks [--project | --user] [--status | --uninstall] [--dry-run]",
+    "context": f"{PROG} context",
 }
 
 _FLAG_SUMMARY: dict[str, tuple[str, ...]] = {
@@ -103,6 +111,8 @@ _FLAG_SUMMARY: dict[str, tuple[str, ...]] = {
         "--help",
     ),
     "doctor": ("--offline", "--help"),
+    "setup": tuple(sorted(_SWITCH_FLAGS["setup"])) + ("--help",),
+    "context": ("--help",),
 }
 
 
@@ -239,6 +249,8 @@ def _root_help_document() -> dict[str, object]:
             "say -- speak text via an OpenAI-compatible /v1/audio/speech endpoint",
             "config -- view or store endpoint, voice, model, player, and optional API key (0600)",
             "doctor -- check configuration, local audio playback, and server reachability",
+            "setup hooks -- opt in to session-start TTS readiness",
+            "context -- check TTS readiness with a bounded probe",
         ],
         "env": [
             f"{ENDPOINT_ENV} -- TTS server base URL (e.g. http://127.0.0.1:8083)",
@@ -261,7 +273,7 @@ def _root_help_document() -> dict[str, object]:
             f'{PROG} say --output summary.mp3 "Saved for later playback."',
             f"{PROG} doctor",
         ],
-        "help": [f"{PROG} say --help", f"{PROG} config --help", f"{PROG} doctor --help"],
+        "help": [f"Run {PROG} <command> --help for flags, defaults, and examples."],
     }
 
 
@@ -330,6 +342,8 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
                 f"printf '%s' \"$KEY\" | {PROG} config --api-key-stdin",
             ],
         }
+    if name in ("setup", "context"):
+        return _hook_help_document(name)
     return {
         "usage": _USAGE["doctor"],
         "flags": [
@@ -338,6 +352,33 @@ def _subcommand_help_document(name: str) -> dict[str, object]:
         "examples": [
             f"{PROG} doctor",
             f"{PROG} doctor --offline",
+        ],
+    }
+
+
+def _hook_help_document(name: str) -> dict[str, object]:
+    if name == "context":
+        return {
+            "command": "context -- show local TTS readiness and a bounded reachability probe",
+            "usage": _USAGE[name],
+            "flags": ["--help: show this help"],
+            "examples": [f"{PROG} context", f"{PROG} context > tts-readiness.toon"],
+        }
+    return {
+        "command": "setup hooks -- opt in to SessionStart for Claude Code, Codex, and OpenCode",
+        "usage": _USAGE[name],
+        "flags": [
+            "--project: use the current directory (default)",
+            "--user: use user-level settings",
+            "--status: inspect only",
+            "--uninstall: remove the tts-axi entries",
+            "--dry-run: show planned changes without writing",
+            "--help: show this help",
+        ],
+        "examples": [
+            f"{PROG} setup hooks",
+            f"{PROG} setup hooks --user --status",
+            f"{PROG} setup hooks --uninstall --dry-run",
         ],
     }
 
@@ -394,6 +435,11 @@ def run_cli(
             return int(ExitCode.OK)
 
         if first in ("--help", "-h"):
+            if len(argv) > 1:
+                raise usage_error(
+                    f"{first} takes no further arguments.",
+                    f"Run {PROG} --help on its own; each command accepts its own --help.",
+                )
             _emit(_root_help_document())
             return int(ExitCode.OK)
 
@@ -401,6 +447,13 @@ def run_cli(
             raise usage_error(
                 f"{first} cannot be combined with other arguments.",
                 f"Run {PROG} --version by itself, or {PROG} --help for commands.",
+            )
+
+        if _is_option_token(first):
+            raise usage_error(
+                f"Unknown flag: {_printable(_option_name(first))}",
+                f"Valid flags: {', '.join(_ROOT_FLAGS)}; commands: {', '.join(_COMMANDS)}; "
+                f"usage: {PROG} <command> [options]",
             )
 
         if first not in _COMMANDS:
@@ -429,8 +482,12 @@ def run_cli(
             doc, code = commands.handle_config(
                 parsed, env, stdin_stream=in_stream, home=home, mic_probe=mic_probe
             )
-        else:
+        elif parsed.name == "doctor":
             doc, code = commands.handle_doctor(parsed, env, home=home, mic_probe=mic_probe)
+        elif parsed.name == "setup":
+            doc, code = hooks.run_setup(parsed, env, home=home)
+        else:
+            doc, code = hooks.context_document(env, home=home), ExitCode.OK
 
         _emit(doc)
         return int(code)

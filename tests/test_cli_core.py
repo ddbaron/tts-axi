@@ -36,21 +36,39 @@ def test_root_help(tmp_path: Path) -> None:
 
 
 def test_subcommand_help(tmp_path: Path) -> None:
-    for sub in ("say", "config", "doctor"):
+    for sub in ("say", "config", "doctor", "setup", "context"):
         code, doc, _ = invoke_cli([sub, "--help"], home=tmp_path)
         assert code == 0
         assert isinstance(doc, dict)
         assert sub in str(doc["usage"])
         assert doc["flags"]
+        assert doc["examples"]
 
 
 def test_bare_home_unconfigured(tmp_path: Path) -> None:
     code, doc, _ = invoke_cli([], home=tmp_path)
     assert code == 0
     assert isinstance(doc, dict)
+    assert list(doc.keys())[:2] == ["bin", "description"]
+    assert doc["bin"]
+    assert "TTS" in str(doc["description"])
     assert doc["ready"] is False
     assert doc["endpoint"] is None
     assert doc["api_key_configured"] is False
+    assert doc["help"]
+
+
+def test_bare_home_invalid_config_still_identifies_tool(tmp_path: Path) -> None:
+    code, doc, _ = invoke_cli(
+        [],
+        env={"TTS_AXI_ENDPOINT": "not-a-url"},
+        home=tmp_path,
+    )
+    assert code == 0
+    assert isinstance(doc, dict)
+    assert list(doc.keys())[:2] == ["bin", "description"]
+    assert doc["ready"] is False
+    assert doc["config"]["status"] == "invalid"
     assert doc["help"]
 
 
@@ -118,6 +136,71 @@ def test_unknown_command_and_flags(tmp_path: Path) -> None:
     assert code4 == 2
     assert isinstance(doc4, dict)
     assert "Repeated flag" in doc4["error"]
+
+    code5, doc5, _ = invoke_cli(["--bogus"], home=tmp_path)
+    assert code5 == 2
+    assert isinstance(doc5, dict)
+    assert "Unknown flag" in doc5["error"]
+
+    code6, doc6, _ = invoke_cli(["--help", "extra"], home=tmp_path)
+    assert code6 == 2
+    assert isinstance(doc6, dict)
+
+    for bad_setup in (
+        ["setup"],
+        ["setup", "other"],
+        ["setup", "hooks", "--user", "--project"],
+        ["setup", "hooks", "--status", "--uninstall"],
+    ):
+        s_code, s_doc, _ = invoke_cli(bad_setup, home=tmp_path)
+        assert s_code == 2
+        assert isinstance(s_doc, dict)
+        assert s_doc["help"]
+
+
+def test_invalid_flag_values_exit_2_while_env_and_config_exit_1(tmp_path: Path) -> None:
+    flag_cases = [
+        ["config", "--endpoint", "ftp://example.com"],
+        ["config", "--endpoint", "http://user:pass@example.com"],
+        ["config", "--voice", "   "],
+        ["config", "--model", "\x00bad"],
+        ["config", "--player", "winamp"],
+        ["say", "--endpoint", "not-a-url", "hello"],
+        ["say", "--voice", "   ", "hello"],
+        ["say", "--model", "   ", "hello"],
+        ["say", "--player", "winamp", "hello"],
+        ["say", "--api-key", "   ", "hello"],
+    ]
+    for argv in flag_cases:
+        code, doc, _ = invoke_cli(
+            argv,
+            env={"TTS_AXI_ENDPOINT": "http://127.0.0.1:8083"},
+            home=tmp_path,
+        )
+        assert code == 2, f"Expected exit 2 for {argv}, got {code}: {doc}"
+        assert isinstance(doc, dict)
+        assert doc["error"]
+        assert doc["help"]
+
+    env_cases = [
+        {"TTS_AXI_ENDPOINT": "ftp://example.com"},
+        {"TTS_AXI_VOICE": "\x00bad"},
+        {"TTS_AXI_MODEL": "\x00bad"},
+        {"TTS_AXI_PLAYER": "winamp"},
+    ]
+    for env_override in env_cases:
+        code, doc, _ = invoke_cli(["config"], env=env_override, home=tmp_path)
+        assert code == 1, f"Expected exit 1 for {env_override}, got {code}: {doc}"
+        assert isinstance(doc, dict)
+        assert doc["error"]
+
+    cfg_dir = tmp_path / ".config" / "tts-axi"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "config.json"
+    cfg_file.write_text('{"player": "winamp"}\n', encoding="utf-8")
+    code_cfg, doc_cfg, _ = invoke_cli(["config"], home=tmp_path)
+    assert code_cfg == 1
+    assert isinstance(doc_cfg, dict)
 
 
 def test_mic_courtesy_help_and_env_docs(tmp_path: Path) -> None:
